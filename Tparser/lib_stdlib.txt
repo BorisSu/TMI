@@ -1,0 +1,13 @@
+class Place;
+class human : object;
+class event;
+enum Color { green, brown, black };
+info Color(Object);
+class Person { string name; char clothSize; };
+class Cloth { string clothKind; char clothSize; };
+class object;
+proc measureClothSize(Person &person, Cloth &cloth, out char size);
+proc buyCloth(Person &buyer, Cloth &cloth);
+
+communicator Cpp_processor { }
+communicator t_code_printer { }
