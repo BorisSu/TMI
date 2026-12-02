@@ -95,28 +95,3 @@ def lex(text):
 
     return tokens
 
-    def try_implicit_lexers(self, input_text):
-        """
-        Try all `lexer implicit` rules visible in `self.scope` against `input_text`.
-        Returns (lexer_name, ParseNode) on the first full match, or (None, None).
-        """
-        seen = set()
-        s = self.scope
-        while s:
-            scopes_to_check = [s] + list(s.visible_scopes)
-            for sc in scopes_to_check:
-                if id(sc) in seen:
-                    continue
-                seen.add(id(sc))
-                for _, entry in sc.members.items():
-                    if (
-                        isinstance(entry, tuple)
-                        and entry[0] == 'lexical-rule'
-                        and entry[1].kind == 'lexer'
-                        and entry[1].implicit
-                    ):
-                        ok, res = self.parse_with_lexer(entry[1], input_text, require_full_match=True)
-                        if ok:
-                            return entry[1].name, res
-            s = s.parent
-        return None, None

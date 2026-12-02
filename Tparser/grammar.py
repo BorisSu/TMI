@@ -277,6 +277,9 @@ class GrammarEngine:
             return False, f'lexer "{lexer_rule.name}" has no target sentence parameter'
 
         target_type, _, _ = lexer_rule.params[0]
+        if target_type in ('sentence', 'lexphrase') and param_name:
+            target_type = param_name
+
         start_pos = self._skip_ws(input_text, 0)
         ok, next_pos, node = self._match_ref(target_type, input_text, start_pos)
         if not ok:

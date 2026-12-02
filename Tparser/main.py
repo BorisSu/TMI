@@ -1,5 +1,6 @@
 import sys
 import os
+import json
 from lexer   import lex
 from project import Project
 from module  import ModuleParser
@@ -19,12 +20,35 @@ def print_messages(label, items, source_lines=None, max_src=60):
         tail = f'; SOURCE: "{src}"' if src else ''
         print(f'    ({line},{col}): {msg}{tail}')
 
+def export_json(proj, proj_dir, file_containers):
+    data = {
+        'project': proj.name,
+        'root_dir': proj_dir,
+        'directories': list(proj.directories.keys()),
+        'communicators': list(proj.communicators.keys()),
+        'files': []
+    }
+    for fc in file_containers:
+        data['files'].append({
+            'name': fc.name,
+            'path': os.path.relpath(fc.filepath, proj_dir),
+            'reader': fc.reader,
+            'writer': fc.writer,
+            'ast': [node.to_dict() for node in fc.parser.ast],
+            'info': [list(x) for x in fc.parser.info],
+            'errors': [{'line': l, 'col': c, 'message': m} for l, c, m in fc.parser.errors],
+            'warnings': [{'line': l, 'col': c, 'message': m} for l, c, m in fc.parser.warnings],
+        })
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
 def main():
     if len(sys.argv) < 2:
-        print('Usage: python main.py <projdir>')
+        print('Usage: python main.py <projdir> [--json]')
         sys.exit(1)
 
     proj_dir = sys.argv[1]
+    as_json = '--json' in sys.argv[2:]
+
     proj = Project()
     file_containers = proj.load_directory(proj_dir)
 
@@ -40,11 +64,14 @@ def main():
         fc.parser = ModuleParser(tokens, fc)
         fc.parser.parse_decls(fc.scope)
 
-    # Pass 2: Verify references, dot-paths, types, and associations across all files
+    # Pass 2: Verify references, dot-paths, types, associations, and lexers across all files
     for fc in file_containers:
         fc.parser.verify()
 
-    # Summary Output
+    if as_json:
+        export_json(proj, proj_dir, file_containers)
+        return
+
     print(f'=== PROJECT: {proj.name} ({proj_dir}) ===')
     print('directories:', list(proj.directories.keys()))
     print('files:', list(proj.files.keys()))
