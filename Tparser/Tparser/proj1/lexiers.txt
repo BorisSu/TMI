@@ -1,0 +1,76 @@
+lexer implicit call(sentence callSentence);
+
+sentence callSentence
+{
+    lexword functionName;
+    sentence
+    {
+        "(";
+        actParList;
+        ")";
+    } parameterList;
+}
+
+sentence actParList
+{
+    parameter par;
+    commaList..;
+}
+
+lexunion commaList
+{
+    blanks;
+    ",";
+    blanks;
+    parameter;
+}
+
+lexunion parameter
+{
+    expression expr;		//error expression isn't defined
+    lexword name;
+    literal lit;			//error literal isn't defined
+};
+
+typedef " " blank;
+
+lexunion blanks
+{
+    void;
+    blank..;
+}
+
+sentence lexword
+{
+    letter;
+    lexunion
+    {
+        letter;
+        digit;
+        "_";
+    }.. rest[0..19];
+}
+
+text sample_call = <<<CODE
+my_func(42, another_var)
+CODE;
+
+call(sample_call);
+
+// 1. Causal relation (Spec 2.4)
+proc cause(out event);
+proc effect();
+cause() => effect();
+
+// 2. Passive voice (Spec 2.13)
+class Object;
+class Person;
+Object cup, table;
+Person Bob;
+proc Person::put(Object where, Object what);
+cup + Bob::put(table, @);
+
+// 3. Implicit lexer matching (no explicit `call(...)` needed!)
+text auto_matched = <<<CODE
+compute_total(100, tax_rate)
+CODE;

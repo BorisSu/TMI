@@ -1,0 +1,33 @@
+_reader := Cpp_processor;
+_writer := Programmer;
+	
+proc p(int a, float b);
+p(3,12.5);
+3@@p3(12.5);		//error p3 not declared
+
+Person Peter;
+Person Mike;
+Cloth Shirt;
+
+Peter @ Shirt;
+Peter . { name = "Peter"; clothSize = 'M' };
+name@clothSize;
+measureClothSize(Peter, Shirt, 'M');
+unknownProc(Peter);	//error unknown procedure
+
+proc (Person &person, Cloth &cloth, out char size);  //unnamed procedure
+	
+Person(Mike)@[cloth(Shirt),size(‘L’)];             
+Person(Peter)@cloth(Shirt)@size(“M”);  //error wrong type            
+//namespace rainfall
+{
+//The sentence “I started to work during a rainfall” can be written by three ways:
+proc I::work();
+event rainfall;
+
+// Section 2.16 sentences:
+I::work()@start@[was;during(rainfall)];
+I::work()@start, was,during(rainfall);
+I work()@start, was,during(rainfall);
+I work()@start was during(rainfall); //error missing commas
+}

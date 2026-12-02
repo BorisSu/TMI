@@ -1,0 +1,116 @@
+// Base primitives & predefined references (2.6, 3.2, 3.3)
+class integer;
+class State;
+State Warsaw;
+
+class Time
+{
+public:
+    integer years, months, days, hours, minutes, seconds;
+};
+
+class Ptime
+{
+public:
+    Time ptime;
+};
+
+class Ctime
+{
+public:
+    Time ctime;
+};
+
+// Age definition (3.3)
+class age Time.years;
+
+
+
+//*******
+
+// Place & Object definitions with environmental attributes [...]
+class Place {/*..*/}
+[
+    event intime;
+    Place inplace;
+]
+
+class object {/*..*/}
+[
+    Place location;
+    entity owner;
+    event creation; // the event of this object's creation
+]
+
+// Beautification criteria & procedure
+info <<beauty_comparison>> {beauteous, ugly} (Place place1, Place place2);
+
+proc beautify(Place bp, event beautification)
+{
+    bp@intime(event@[after, beautification]),   // bp after beautification
+    beauteous,                                  // is more beautiful than
+    bp@intime@(event@[before, beautification]); // before it
+}
+
+// Entities & actions
+class human : object {/*...*/};
+class plant;
+proc human::implant(plant what);
+
+human Grazyna, a_friend;
+Place cable_factory [=:object@@owner(State)];
+
+class Sphere;
+class World : Sphere
+{
+    /*..*/
+    Place center; // the place at the center of this World
+}
+
+class Town : Place {/*..*/};
+Town Ozarow;
+
+// Past event reference
+class then : event [event now@after(then)]; // event then precedes event now
+
+// Spatial relation ("outside")
+info {far, near} (Place mainplace, Place otherplace);
+
+// Helper container for rows of trees used in the sentence
+class tree : plant;
+class row<typename T> : heap<T>
+{
+    row(integer count);
+};
+
+// 3.1 Named event form of Grazyna's action
+event Grazynas_act [during(Grazyna@age == 18)]
+{
+    {Grazyna, a_friend}.implant.. (tree.. @[ from row<tree>..(2) ]);
+    // the unnamed event "age == 18 == true" is given directly, not as a reference
+}
+
+// 3.2 Component translations
+then(event@[at(.years:=1969)]),
+Grazynas_act@[it=:beautify().beautification; was, place(cable_factory)];
+
+// "Cable factory is the center of her world."
+World@[owner(Grazyna)].center(cable_factory);
+cable_factory@inplace(Ozarow=:otherplace@[mainplace(Warsaw), far]);
+
+// 3.3 Complete sentence as a single T expression
+then(event@[at(.years:=1969)]),
+{ {Grazyna, a_friend}::implant.. (tree.. from row<tree>(2)) }@
+[
+    during(Grazyna@age == 18);
+    it=:beautify().beautification; // it is the implicit reference to
+    was;                           // the master event
+    place
+    (
+        cable_factory @
+        [
+            World @[owner(Grazyna)].center(it), // cable_factory is a center
+            inplace (Ozarow@[near Warsaw])
+        ]
+    )
+];
