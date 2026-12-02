@@ -276,7 +276,7 @@ class GrammarEngine:
         if not lexer_rule.params:
             return False, f'lexer "{lexer_rule.name}" has no target sentence parameter'
 
-        target_type, _, _ = lexer_rule.params[0]
+        target_type, param_name, _ = lexer_rule.params[0]
         if target_type in ('sentence', 'lexphrase') and param_name:
             target_type = param_name
 
