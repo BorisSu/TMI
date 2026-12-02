@@ -1,20 +1,26 @@
-# ============================================================
-#  types.py  — новое: типовая система для проверки
-# ============================================================
 class Type:
-    def __init__(self, name, kind):   # kind: 'class','enum','proc','fundamental'
-        self.name, self.kind = name, kind
+    def __init__(self, name, kind):
+        self.name = name
+        self.kind = kind  # 'class', 'enum', 'proc', 'fundamental'
 
-FUNDAMENTAL = {t: Type(t, 'fundamental') for t in
-               ('int','float','char','bool','string','byte','bit')}
+FUNDAMENTAL = {
+    t: Type(t, 'fundamental')
+    for t in ('int', 'float', 'char', 'bool', 'string', 'byte', 'bit', 'object', 'entity', 'event', 'text')
+}
 
 def compatible(actual, formal):
-    """Совместимость фактического типа с формальным."""
-    if actual is None or formal is None: return True   # неизвестно — не ошибка
-    if actual == formal: return True
+    """Check compatibility of actual type with formal parameter/field type."""
+    if actual is None or formal is None:
+        return True
+    if actual == formal:
+        return True
+    if formal in ('entity', 'object', 'Object'):
+        return True
     if formal in FUNDAMENTAL and actual in FUNDAMENTAL:
         return (formal, actual) in {
-            ('float','int'), ('int','char'), ('int','bit'),
-            ('string','char'),  # char -> string (расширение)
+            ('float', 'int'),
+            ('int', 'char'),
+            ('int', 'bit'),
+            ('string', 'char'),
         }
     return False
