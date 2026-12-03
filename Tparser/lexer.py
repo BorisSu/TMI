@@ -5,7 +5,7 @@ LINE_COMMENT  = r'//[^\n]*'
 CONVENTIONAL  = r'[A-Za-z_][A-Za-z0-9_]*'
 SPECIAL_MULTI = r'(?::=|::|=:|=>|\.\.\.|\.\.|@@|<<|>>|==|!=|<=|>=|\+\+|--|&&|\|\|)'
 OP_WORD       = r'[+\-*/=<>!&|]+'
-PUNCT         = r'[@:;,(){}\[\].#^$%?]'
+PUNCT         = r'[@:;,(){}\[\].#^$%?\\]'
 NUMBER        = r'\d+(?:\.\d+)?'
 STRING        = r'(?:"[^"]*"|“[^”]*”)'
 CHAR          = r"(?:'[^']*'|‘[^’]*’)"
@@ -16,6 +16,46 @@ TOKEN_RE = re.compile(
     f'(?P<conv>{CONVENTIONAL})|(?P<smulti>{SPECIAL_MULTI})|(?P<opw>{OP_WORD})|(?P<punct>{PUNCT})|'
     f'(?P<num>{NUMBER})|(?P<string>{STRING})|(?P<char>{CHAR})|(?P<ws>{DELIM})'
 )
+
+
+def normalize_lexical_stream(text):
+    """
+    Purge comments and collapse any run of whitespace (spaces, tabs, newlines)
+    into a single ' ' blank while preserving exact source character offsets.
+    """
+    out_chars = []
+    out_offsets = []
+    i = 0
+    in_blank = False
+
+    while i < len(text):
+        if text.startswith('//', i):
+            nl = text.find('\n', i)
+            i = len(text) if nl == -1 else nl
+            continue
+        if text.startswith('/*', i):
+            end_c = text.find('*/', i + 2)
+            i = len(text) if end_c == -1 else end_c + 2
+            continue
+        if text[i].isspace():
+            if not in_blank and out_chars:
+                out_chars.append(' ')
+                out_offsets.append(i)
+                in_blank = True
+            i += 1
+            continue
+
+        in_blank = False
+        out_chars.append(text[i])
+        out_offsets.append(i)
+        i += 1
+
+    if out_chars and out_chars[-1] == ' ':
+        out_chars.pop()
+        out_offsets.pop()
+
+    return ''.join(out_chars), out_offsets
+
 
 def lex(text):
     tokens, i = [], 0
@@ -34,9 +74,21 @@ def lex(text):
         # Handle embedded text constants: <<<DELIM ... DELIM or <<< ... >>>
         if text.startswith('<<<', i):
             nl_idx = text.find('\n', i + 3)
+            first_line = text[i + 3:] if nl_idx == -1 else text[i + 3:nl_idx]
+            close_in_line = first_line.find('>>>')
+
+            # Single-line <<< ... >>> without custom delimiter
+            if close_in_line != -1:
+                end_idx = i + 3 + close_in_line + 3
+                raw = text[i:end_idx]
+                tokens.append(('text', raw, i, line, col))
+                advance_pos(raw)
+                i = end_idx
+                continue
+
             if nl_idx == -1:
                 raise SyntaxError(f'unterminated <<< block at line {line}, col {col}')
-            delim = text[i + 3:nl_idx].strip()
+            delim = first_line.strip()
             end_marker = delim if delim else '>>>'
             search_pos = nl_idx + 1
             end_idx = -1
@@ -94,4 +146,3 @@ def lex(text):
         i = m.end()
 
     return tokens
-
