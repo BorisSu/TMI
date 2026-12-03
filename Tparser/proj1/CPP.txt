@@ -1,0 +1,195 @@
+// ============================================================================
+//  Language T Specification of C++ Fundamental Types & Literals
+//  (Converted to strict Language T syntax)
+// ============================================================================
+
+communicator Cpp_processor;
+communicator Programmer;
+
+_reader := Cpp_processor;
+_writer := Programmer;
+
+// ----------------------------------------------------------------------------
+// 1. Storage & Memory Superclass
+// ----------------------------------------------------------------------------
+class byte;
+class address;
+
+class storage_object
+{
+    address addr;
+    int size;
+};
+
+array memory byte[0x10000];
+
+// ----------------------------------------------------------------------------
+// 2. Lexical Meta-Rules for C++ Constants
+// ----------------------------------------------------------------------------
+typedef " " blank;
+
+lexunion blanks
+{
+    void;
+    blank..;
+};
+
+lexunion sign
+{
+    "+";
+    "-";
+    void;
+};
+
+sentence int_literal
+{
+    sign;
+    digit.. digits;
+};
+
+sentence float_literal
+{
+    sign;
+    digit.. int_part;
+    ".";
+    digit.. frac_part;
+};
+
+sentence char_literal
+{
+    "'";
+    character ch;
+    "'";
+};
+
+sentence string_literal
+{
+    "\"";
+    character.. chars;
+    "\"";
+};
+
+
+lexer implicit lit_int(sentence int_literal); //implicit lexer
+
+text raw_num = <<<NUM
+-42
+NUM;
+
+lit_int(raw_num)		//wrong, lexers parameters exactly define the seqeuence of characters
+raw_num				//OK, implicit lit_int
+
+lit_int 32;				//wrong, lexer name is not allowed
+lit_int xxx;				//wrong, not digital constant
+lit_int (32);			//wrong, functional notation is not allowed  
+lex.lit_int (32);			//OK,  lexer are members of the global namespace lex, so they can be reffered as normal functions 
+lex.lit_int (xxx);			//error, not digital constant
+
+lexer lit0_int(sentence int_literal); //name has to be given
+lit0_int 32;			//OK
+lit0_int xxx;			//wrong
+lit0_int (32);			//wrong, functional notation is not allowed 
+lex.lit0_int (32);			//OK, functional notation is allowed
+
+
+lexer implicit lit_float(sentence float_literal);
+lexer implicit lit_char(sentence char_literal);
+lexer implicit lit_string(sentence string_literal);
+
+// ----------------------------------------------------------------------------
+// 3. Fundamental Type: int
+//    Comparisons as `info` statements (Spec 2.11);
+//    Arithmetic & assignment as usespace operator procedures (Spec 1.3 & 2.1).
+// ----------------------------------------------------------------------------
+class int : storage_object;
+
+int::{
+    info <<compare>> {==, !=, <, >, <=, >=} (int op2)/priority(+10);
+
+    proc + (int op2, out int sum)/priority(+12);
+    proc - (int op2, out int diff)/priority(+12);
+    proc * (int op2, out int prod)/priority(+13);
+    proc / (int op2, out int quot)/priority(+13);
+    proc = (int src)/priority(+2);
+};
+
+// ----------------------------------------------------------------------------
+// 4. Fundamental Type: char
+// ----------------------------------------------------------------------------
+class char : storage_object;
+
+char::{
+    info <<compare>> {==, !=, <, >, <=, >=} (char op2)/priority(+10);
+    proc to_int(out int code);
+    proc = (char src)/priority(+2);
+};
+
+// ----------------------------------------------------------------------------
+// 5. Fundamental Type: float
+// ----------------------------------------------------------------------------
+class float : storage_object;
+
+float::{
+    info <<compare>> {==, !=, <, >, <=, >=} (float op2)/priority(+10);
+    proc from_int(int src);
+
+    proc + (float op2, out float sum)/priority(+12);
+    proc - (float op2, out float diff)/priority(+12);
+    proc * (float op2, out float prod)/priority(+13);
+    proc / (float op2, out float quot)/priority(+13);
+    proc = (float src)/priority(+2);
+};
+
+// ----------------------------------------------------------------------------
+// 6. Associated Collections: Subarray & Pointer (Spec 5.9 -> T syntax)
+// ----------------------------------------------------------------------------
+class <<array subarray>>
+{
+    array main_array;
+    int pos;
+    int size;
+};
+
+class <<int * >> <typename tp>
+{
+    extern proc *(this, out tp obj);
+    extern proc &(tp, out new this);
+    app proc +(int addend) => new *@{tp};
+    app proc -(int substr) => new *@{tp};
+    app proc [](int index, out tp elem);
+};
+
+class cstring : subarray
+[
+    char* data;
+    int length;
+];
+
+cstring::{
+    proc at(int index, out char ch);
+    proc concat(cstring other, out cstring result);
+};
+cstring greeting;
+
+// 7. Examples of applications with :: and blanks between head and members
+int a, b;
+a::=(3);
+b::=(4);
+b=(4);
+b =(4);
+b =4;
+a < b;
+char c;
+c::=('A');
+float x;
+
+x::from_int(a);
+
+x from_int(a);
+
+x   	from_int(a);
+
+//C constracts 
+char* p_char;
+
+
