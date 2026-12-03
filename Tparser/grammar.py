@@ -1,5 +1,6 @@
 import re
 from scopes import Scope
+from lexer import normalize_lexical_stream
 
 LEXICAL_KEYWORDS = {'sentence', 'lexphrase', 'lexunion', 'lexer', 'typedef'}
 
@@ -225,7 +226,7 @@ class GrammarParser:
                     continue
                 s, entry = scope.resolve(ref)
                 if not s or entry[0] not in ('lexical-rule', 'class', 'enum', 'struct', 'union'):
-                    self.p.warn(f'unknown lexical element "{ref}" in "{owner_name}"', item.tok)
+                    self.p.err(f'unknown lexical element "{ref}" in "{owner_name}"', item.tok)
 
 
 # ==============================================================================
@@ -268,6 +269,106 @@ class GrammarEngine:
         self.furthest_pos = 0
         self.furthest_expected = None
 
+    def extract_text_literal_body(self, raw_text_tok):
+        """Extract the inner character sequence from a `<<<DELIM ... DELIM` or `<<< ... >>>` token."""
+        if not raw_text_tok.startswith('<<<'):
+            return raw_text_tok
+        nl_idx = raw_text_tok.find('\n', 3)
+        if nl_idx == -1:
+            if raw_text_tok.endswith('>>>'):
+                return raw_text_tok[3:-3].strip()
+            return raw_text_tok[3:].strip()
+        delim = raw_text_tok[3:nl_idx].strip()
+        end_marker = delim if delim else '>>>'
+        body = raw_text_tok[nl_idx + 1:]
+        if body.endswith(end_marker):
+            body = body[:-len(end_marker)]
+        return body.strip('\r\n')
+
+    def invoke_lexer_from_parser(self, parser, lexer_rule):
+        """
+        Invoke `lexer_rule` directly at the current token stream position in `parser`.
+        Supports both:
+          - `lit0_int 32;`   / `lit0_int xxx;`
+          - `lit0_int (32);` / `lit0_int (xxx);` / `lit_int(raw_num);`
+        Consumes tokens up to (and including) `;` and reports OK or error on `parser`.
+        """
+        lexer_tok = parser.eat()  # consume lexer name (e.g., `lit0_int` or `lit_int`)
+
+        if parser.at_end() or parser.peek()[1] == ';':
+            parser.err(f'lexer "{lexer_rule.name}" expected lexical input before ";"', lexer_tok)
+            if not parser.at_end() and parser.peek()[1] == ';':
+                parser.eat(';')
+            return False, None
+
+        # Check if wrapped in optional outer call parentheses `(...)` followed by `;`
+        has_parens = False
+        if parser.peek()[1] == '(':
+            # Scan ahead to see if matching ')' is immediately followed by ';'
+            depth = 0
+            idx = parser.pos
+            close_idx = -1
+            while idx < len(parser.tokens):
+                w = parser.tokens[idx][1]
+                if w == '(':
+                    depth += 1
+                elif w == ')':
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = idx
+                        break
+                elif w == ';' and depth == 0:
+                    break
+                idx += 1
+
+            if close_idx != -1 and (close_idx + 1 >= len(parser.tokens) or parser.tokens[close_idx + 1][1] == ';'):
+                has_parens = True
+                parser.eat('(')  # consume '('
+
+        if parser.at_end() or (has_parens and parser.peek()[1] == ')') or (not has_parens and parser.peek()[1] == ';'):
+            parser.err(f'lexer "{lexer_rule.name}" received empty lexical input', lexer_tok)
+            if has_parens and not parser.at_end() and parser.peek()[1] == ')':
+                parser.eat(')')
+            if not parser.at_end() and parser.peek()[1] == ';':
+                parser.eat(';')
+            return False, None
+
+        start_tok = parser.peek()
+        start_offset = start_tok[2]
+
+        # Advance tokens until closing ')' (if has_parens) or ';'
+        last_tok = start_tok
+        if has_parens:
+            depth = 1
+            while not parser.at_end():
+                t = parser.peek()
+                if t[1] == '(':
+                    depth += 1
+                elif t[1] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        parser.eat(')')
+                        break
+                last_tok = parser.eat()
+        else:
+            while not parser.at_end() and parser.peek()[1] != ';':
+                last_tok = parser.eat()
+
+        end_offset = last_tok[2] + len(last_tok[1])
+        raw_slice = parser.source_text[start_offset:end_offset] if getattr(parser, 'source_text', None) else last_tok[1]
+        norm_slice, _ = normalize_lexical_stream(raw_slice)
+
+        if not parser.at_end() and parser.peek()[1] == ';':
+            parser.eat(';')
+
+        ok, res = self.parse_with_lexer(lexer_rule, norm_slice, require_full_match=True)
+        if not ok:
+            parser.err(f'{res} (input: {norm_slice!r})', start_tok)
+            return False, None
+
+        parser.info.append(('lexer', f'{lexer_rule.name}({norm_slice!r})', 'OK'))
+        return True, res
+
     def parse_with_lexer(self, lexer_rule, input_text, require_full_match=True):
         """Invoke a `lexer` rule (e.g., `lexer implicit call(sentence callSentence);`)."""
         self.furthest_pos = 0
@@ -280,17 +381,20 @@ class GrammarEngine:
         if target_type in ('sentence', 'lexphrase') and param_name:
             target_type = param_name
 
-        start_pos = self._skip_ws(input_text, 0)
-        ok, next_pos, node = self._match_ref(target_type, input_text, start_pos)
+        # Normalize whitespace/comments to single blank ' ' per lexical word rules
+        norm_text, _ = normalize_lexical_stream(input_text)
+
+        start_pos = self._skip_ws(norm_text, 0)
+        ok, next_pos, node = self._match_ref(target_type, norm_text, start_pos)
         if not ok:
-            line, col = self._offset_to_line_col(input_text, self.furthest_pos)
+            line, col = self._offset_to_line_col(norm_text, self.furthest_pos)
             exp = self.furthest_expected or target_type
             return False, f'lexer "{lexer_rule.name}" failed at line {line}, col {col} (expected {exp})'
 
-        end_pos = self._skip_ws(input_text, next_pos)
-        if require_full_match and end_pos < len(input_text):
-            line, col = self._offset_to_line_col(input_text, end_pos)
-            snippet = input_text[end_pos:end_pos + 20].splitlines()[0]
+        end_pos = self._skip_ws(norm_text, next_pos)
+        if require_full_match and end_pos < len(norm_text):
+            line, col = self._offset_to_line_col(norm_text, end_pos)
+            snippet = norm_text[end_pos:end_pos + 20].splitlines()[0]
             return False, f'lexer "{lexer_rule.name}" unexpected trailing text {snippet!r} at line {line}, col {col}'
 
         return True, node
@@ -318,7 +422,8 @@ class GrammarEngine:
             (lit[0] == '“' and lit[-1] == '”') or
             (lit[0] == '‘' and lit[-1] == '’')
         ):
-            return lit[1:-1]
+            inner = lit[1:-1]
+            return inner.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\')
         return lit
 
     def _match_ref(self, ref_name, text, pos):
@@ -327,7 +432,8 @@ class GrammarEngine:
         if entry and entry[0] == 'lexical-rule':
             rule = entry[1]
             if rule.kind in ('sentence', 'lexphrase'):
-                return self._match_sequence(rule.name, rule.items, text, pos, skip_between=True)
+                is_token_rule = rule.name.endswith(('word', 'literal'))
+                return self._match_sequence(rule.name, rule.items, text, pos, skip_between=not is_token_rule)
             elif rule.kind == 'lexunion':
                 return self._match_union(rule.name, rule.items, text, pos)
             elif rule.kind == 'typedef':
@@ -484,6 +590,7 @@ class GrammarEngine:
         Try all `lexer implicit` rules visible in `self.scope` against `input_text`.
         Returns (lexer_name, ParseNode) on the first full match, or (None, None).
         """
+        body = self.extract_text_literal_body(input_text)
         seen = set()
         s = self.scope
         while s:
@@ -499,7 +606,7 @@ class GrammarEngine:
                         and entry[1].kind == 'lexer'
                         and entry[1].implicit
                     ):
-                        ok, res = self.parse_with_lexer(entry[1], input_text, require_full_match=True)
+                        ok, res = self.parse_with_lexer(entry[1], body, require_full_match=True)
                         if ok:
                             return entry[1].name, res
             s = s.parent
