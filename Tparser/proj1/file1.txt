@@ -31,3 +31,14 @@ I::work()@start, was,during(rainfall);
 I work()@start, was,during(rainfall);
 I work()@start was during(rainfall); //error missing commas
 }
+
+text raw_num = <<<NUM
+-42
+NUM;
+
+text raw_num = <<<
+-42
+>>>
+
+text raw_num = <<< -42 >>>
+
