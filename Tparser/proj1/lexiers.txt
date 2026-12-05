@@ -1,3 +1,64 @@
+lexunion literal
+{
+    CPP.float_literal;
+    CPP.int_literal;
+    CPP.char_literal;
+    CPP.string_literal;
+};
+
+lexunion binary_op
+{
+    "+";
+    "-";
+    "*";
+    "/";
+    "==";
+    "!=";
+    "<=";
+    ">=";
+    "<";
+    ">";
+};
+
+lexunion primary_expr
+{
+    literal;
+    lexword;
+};
+
+sentence expression
+{
+    primary_expr;
+    sentence
+    {
+        blanks;
+        binary_op;
+        blanks;
+        primary_expr;
+    }.. rest;
+};
+
+sentence binary_expr
+{
+    primary_expr;
+    sentence
+    {
+        blanks;
+        binary_op;
+        blanks;
+        primary_expr;
+    }.. rest[1..];
+};
+
+lexunion parameter 
+{
+    binary_expr expr;
+    lexword name;
+    literal lit;
+};
+
+
+
 lexer implicit call(sentence callSentence);
 
 sentence callSentence
@@ -17,20 +78,13 @@ sentence actParList
     commaList..;
 }
 
-lexunion commaList
+sentence commaList
 {
     blanks;
     ",";
     blanks;
     parameter;
 }
-
-lexunion parameter
-{
-    expression expr;		//error expression isn't defined
-    lexword name;
-    literal lit;			//error literal isn't defined
-};
 
 typedef " " blank;
 
@@ -51,26 +105,46 @@ sentence lexword
     }.. rest[0..19];
 }
 
+CPP.int c, d;
+proc p(int a, int b); 
+p(c,13);
+lex.call("p(c,13)");
+call(sample_call);		//error
+
+//text constants
 text sample_call = <<<CODE
 my_func(42, another_var)
 CODE;
 
-call(sample_call);
+
 
 // 1. Causal relation (Spec 2.4)
 proc cause(out event);
 proc effect();
 cause() => effect();
+proc foo() => unknown_event();
 
 // 2. Passive voice (Spec 2.13)
 class Object;
 class Person;
 Object cup, table;
+
 Person Bob;
 proc Person::put(Object where, Object what);
-cup + Bob::put(table, @);
+cup + Bob::put(table, @); 
+cup Bob::put(table, @);
+cup::Bob::put(table, @);	//wrong, missing braces
+cup::{Bob::put(table, @);}
+
+Object number::{proc +(int);}
+number+1;
+number + d;
+CPP.float fl=1.0;
+number+fl;		//wrong type
+number+1.0;		//wrong type literal
 
 // 3. Implicit lexer matching (no explicit `call(...)` needed!)
 text auto_matched = <<<CODE
 compute_total(100, tax_rate)
 CODE;
+

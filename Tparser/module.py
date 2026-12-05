@@ -2,6 +2,7 @@ from scopes import Scope
 from types_ import compatible, FUNDAMENTAL
 from grammar import GrammarParser, GrammarEngine, LEXICAL_KEYWORDS
 from lexer import normalize_lexical_stream
+from lexer import lex as tokenize_t, normalize_lexical_stream
 
 MAX_ITER = 100000
 
@@ -80,6 +81,12 @@ BUILTIN_KEYWORDS = {
     "type",
     "character",
 }
+BUILTIN_T_LEXERS = {
+    "if", "while", "for", "do", "switch", "return", "break", "continue", "goto",
+    "sentence", "lexphrase", "lexunion", "lexer", "typedef",
+    "class", "struct", "union", "enum", "proc", "func", "event", "rule",
+    "info", "communicator", "namespace", "extern", "array", "text",
+}
 
 
 class ASTNode:
@@ -126,24 +133,36 @@ class ModuleParser:
         self._ensure_lex_module(file_container.scope)
 
     def _ensure_lex_module(self, root_scope):
-        """Ensure the virtual `lex` module scope exists in `root_scope`."""
+        """Ensure virtual `lex` module exists and contains built-in T lexical structures."""
         entry = root_scope.members.get("lex")
         if entry and entry[0] == "namespace" and isinstance(entry[1], Scope):
-            return entry[1]
-        lex_scope = Scope("lex", "namespace", root_scope)
-        root_scope.members["lex"] = ("namespace", lex_scope)
+            lex_scope = entry[1]
+        else:
+            lex_scope = Scope("lex", "namespace", root_scope)
+            root_scope.members["lex"] = ("namespace", lex_scope)
+        for name in BUILTIN_T_LEXERS:
+            lex_scope.members.setdefault(name, ("builtin-lex-proc", name))
         return lex_scope
 
     def _sync_lex_module(self, scope):
-        """Mirror all declared `lexer` rules in `scope` as members of virtual module `lex`."""
+        """Mirror all declared `lexer` rules visible in `scope` into virtual module `lex`."""
         lex_scope = self._ensure_lex_module(self.file.scope)
-        for name, entry in scope.members.items():
-            if (
-                isinstance(entry, tuple)
-                and entry[0] == "lexical-rule"
-                and entry[1].kind == "lexer"
-            ):
-                lex_scope.members[name] = ("lex-proc", entry[1])
+        seen = set()
+        s = scope
+        while s:
+            for sc in [s] + list(s.visible_scopes):
+                if id(sc) in seen:
+                    continue
+                seen.add(id(sc))
+                for name, entry in sc.members.items():
+                    if (
+                        isinstance(entry, tuple)
+                        and entry[0] == "lexical-rule"
+                        and entry[1].kind == "lexer"
+                    ):
+                        lex_scope.members[name] = ("lex-proc", entry[1])
+            s = s.parent
+
 
     # ---------- Helpers ----------
     def peek(self, k=0):
@@ -236,6 +255,13 @@ class ModuleParser:
             "event",
             "lexical-rule",
         )
+    
+    def has_postfix_op(self, type_name, op, scope):
+        _, entry = scope.resolve(type_name)
+        if entry and isinstance(entry[1], Scope):
+            _, op_entry = entry[1].resolve(op)
+            return op_entry is not None and op_entry[0] == "proc"
+        return False
 
     def is_compatible_type(self, actual, formal):
         if compatible(actual, formal):
@@ -357,13 +383,14 @@ class ModuleParser:
                 self.eat("extern")
                 if self.peek()[0] == "word":
                     tname = self.eat()[1]
-                    if self.peek()[1] in ("&", "*"):
+                    if self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", scope)):
                         self.eat()
                     if self.peek()[0] == "word":
                         iname = self.eat()[1]
                         scope.members[iname] = ("instance", tname)
                 if self.peek()[1] == ";":
                     self.eat(";")
+
 
             elif kw == "text":
                 self.eat("text")
@@ -385,7 +412,7 @@ class ModuleParser:
                 if self.peek(0)[0] == "word":
                     tname = self.peek()[1]
                     offset = 1
-                    if self.peek(offset)[1] in ("&", "*"):
+                    if self.peek(offset)[1] == "&" or (self.peek(offset)[1] == "*" and self.has_postfix_op(tname, "*", scope)):
                         offset += 1
                     if self.peek(offset)[0] == "word" and self.is_type_name(
                         tname, scope
@@ -397,7 +424,7 @@ class ModuleParser:
                         scope.members[iname] = ("instance", tname)
                         while self.peek()[1] == ",":
                             self.eat(",")
-                            if self.peek()[1] in ("&", "*"):
+                            if self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", scope)):
                                 self.eat()
                             if self.peek()[0] == "word":
                                 scope.members[self.eat()[1]] = (
@@ -438,7 +465,7 @@ class ModuleParser:
             if self.peek(0)[0] == "word":
                 tname = self.peek()[1]
                 offset = 1
-                if self.peek(offset)[1] in ("&", "*"):
+                if self.peek(offset)[1] == "&" or (self.peek(offset)[1] == "*" and self.has_postfix_op(tname, "*", owner_scope)):
                     offset += 1
                 if self.peek(offset)[0] == "word" and self.is_type_name(
                     tname, owner_scope
@@ -448,7 +475,6 @@ class ModuleParser:
                         self.eat()
                     aname = self.eat()[1]
                     owner_scope.members[aname] = ("field", tname)
-                    self.file.scope.members.setdefault(aname, ("field", tname))
                     if self.peek()[1] == "[":
                         self.parse_attribute_block(owner_scope)
                     if self.peek()[1] == ";":
@@ -505,7 +531,7 @@ class ModuleParser:
 
         # Template parameters <typename T>
         if self.peek()[1] == "<":
-            self.skip_balanced("<", ">")
+            self.parse_template_params(cls_scope)
 
         # Base class or typedef alias (e.g., class human : object; or class age
         # Time.years;)
@@ -567,26 +593,24 @@ class ModuleParser:
                         self.eat(";")
                     continue
                 # Member fields: Type [*|&] name [, name2];
+                # Member fields: Type [*|&] name [, name2];
                 if self.peek(0)[0] == "word":
-                    offset = 2 if self.peek(1)[1] in ("*", "&") else 1
+                    tname = self.peek()[1]
+                    has_mod = self.peek(1)[1] == "&" or (self.peek(1)[1] == "*" and self.has_postfix_op(tname, "*", cls_scope))
+                    offset = 2 if has_mod else 1
                     if self.peek(offset)[0] == "word":
-                        tname = self.eat()[1]
-                        if self.peek()[1] in ("*", "&"):
+                        self.eat()
+                        if has_mod:
                             self.eat()
                         mname = self.eat()[1]
                         cls_scope.members[mname] = ("field", tname)
-                        self.file.scope.members.setdefault(
-                            mname, ("field", tname))
                         while self.peek()[1] == ",":
                             self.eat(",")
-                            if self.peek()[1] in ("*", "&"):
+                            if self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", cls_scope)):
                                 self.eat()
                             if self.peek()[0] == "word":
                                 extra = self.eat()[1]
                                 cls_scope.members[extra] = ("field", tname)
-                                self.file.scope.members.setdefault(
-                                    extra, ("field", tname)
-                                )
                         if self.peek()[1] == ";":
                             self.eat(";")
                         continue
@@ -725,23 +749,14 @@ class ModuleParser:
             if qname:
                 pname = qname
 
-        if self.peek()[1] == "<":
-            self.skip_balanced("<", ">")
-
         proc_scope = Scope(pname, "proc", target_scope)
+        if self.peek()[1] == "<":
+            self.parse_template_params(proc_scope)
+
         params = self.parse_params()
         for ftype, param_name, _ in params:
             if param_name:
                 proc_scope.members[param_name] = ("field", ftype)
-
-        entry_kind = "class" if kw == "event" else "proc"
-        target_scope.members[pname] = (
-            entry_kind,
-            proc_scope if kw == "event" else (params, proc_scope),
-        )
-        if target_scope.kind == "class":
-            self.file.scope.members.setdefault(
-                pname, ("proc", (params, proc_scope)))
 
         # Optional /priority(+10) modifier
         if self.peek()[1] == "/" and self.peek(1)[1] == "priority":
@@ -750,9 +765,20 @@ class ModuleParser:
             if self.peek()[1] == "(":
                 self.skip_balanced("(", ")")
 
-        # Optional causal return signature: => effect()
+        # Optional causal return signature: => effect() or => new *@{tp}
+        causal_tokens = []
         if self.peek()[1] == "=>":
-            self.skip_to((";", "{"))
+            self.eat("=>")
+            while not self.at_end() and self.peek()[1] not in (";", "{"):
+                causal_tokens.append(self.eat())
+
+        entry_kind = "class" if kw == "event" else "proc"
+        payload = proc_scope if kw == "event" else (params, proc_scope, causal_tokens)
+        target_scope.members[pname] = (entry_kind, payload)
+        if target_scope.kind == "class":
+            self.file.scope.members.setdefault(
+                pname, ("proc", (params, proc_scope, causal_tokens)))
+
 
         if self.peek()[1] == "[":
             self.parse_attribute_block(proc_scope)
@@ -800,7 +826,7 @@ class ModuleParser:
             if self.peek()[0] == "word":
                 tname = self.eat()[1]
 
-            if self.peek()[1] in ("&", "*"):
+            if tname and (self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", self.cur_scope))):
                 self.eat()
 
             pname = None
@@ -821,6 +847,23 @@ class ModuleParser:
         if self.peek()[1] == ")":
             self.eat(")")
         return params
+
+    def parse_template_params(self, target_scope):
+        """Parse <typename tp, class T> and register template type parameters in target_scope."""
+        if self.peek()[1] != "<":
+            return
+        self.eat("<")
+        while not self.at_end() and self.peek()[1] != ">":
+            if self.peek()[1] in ("typename", "class"):
+                self.eat()
+                if self.peek()[0] == "word":
+                    tparam = self.eat()[1]
+                    target_scope.members[tparam] = ("class", Scope(tparam, "class", target_scope))
+            else:
+                self.eat()
+        if self.peek()[1] == ">":
+            self.eat(">")
+
     # ---------- Pass 2: Semantic Verification & Reference Checking ----------
     def read_dot_path(self):
         """Consume a.b.c and return list of segment names."""
@@ -907,7 +950,7 @@ class ModuleParser:
         engine = GrammarEngine(self.cur_scope)
         ok, res = engine.parse_with_lexer(lexer_rule, norm_slice, require_full_match=True)
         if ok:
-            self.info.append(("lexer-exec", f"{name} {norm_slice}", res.to_dict()))
+            self.info.append(("lexer-exec", f"{name} {norm_slice}", "OK"))
             self.ast.append(
                 ASTNode(
                     "LexerExec",
@@ -921,17 +964,11 @@ class ModuleParser:
         else:
             self.err(f"{res} (input: {norm_slice!r})", start_tok)
 
-    def invoke_lex_module_proc(self, full_name, name_tok, lexer_rule, stmt_tok=None):
-        """
-        Invoke a lexer through the virtual module `lex` as a normal procedure occurrence:
-          - `lex.lit_int(32);`     -> OK
-          - `lex.lit0_int(32);`    -> OK
-          - `lex.lit_int(raw_num);`-> OK (if `raw_num` is a `text` constant)
-          - `lex.lit_int(xxx);`    -> Error
-        """
+    def _consume_lex_call_input(self, full_name, name_tok):
+        """Consume `(...)` in `lex.<name>(...)` and return (raw_input, start_tok) or (None, None)."""
         if self.peek()[1] != "(":
             self.err(f'{full_name}: procedure call requires "(...)"', name_tok)
-            return
+            return None, None
 
         self.eat("(")
         if self.at_end() or self.peek()[1] == ")":
@@ -939,7 +976,7 @@ class ModuleParser:
                 self.eat(")")
             self.err(f'{full_name}: expected argument inside "(...)"', name_tok)
             self.expect_sentence_separator(name_tok)
-            return
+            return None, None
 
         start_tok = self.peek()
         last_tok = start_tok
@@ -955,45 +992,68 @@ class ModuleParser:
                     break
             last_tok = self.eat()
 
-        # If argument is a single identifier or string/text constant, resolve it if declared
         if start_tok == last_tok and start_tok[0] == "word":
             arg_name = start_tok[1]
             _, arg_entry = self.cur_scope.resolve(arg_name)
             if arg_entry and arg_entry[0] == "text-const":
                 self.explicitly_lexed_texts.add(arg_name)
-                raw_input = arg_entry[1]
-            else:
-                self.err(
-                    f'{full_name}: "{arg_name}" is not a valid lexical/text constant',
-                    start_tok,
-                )
-                self.expect_sentence_separator(name_tok)
-                return
-        elif start_tok == last_tok and start_tok[0] in ("string", "char"):
-            raw_input = start_tok[1][1:-1]
-        else:
-            raw_input = self._source_span(start_tok, last_tok) or last_tok[1]
+                return arg_entry[1], start_tok
+            self.err(f'{full_name}: "{arg_name}" is not a valid lexical/text constant', start_tok)
+            self.expect_sentence_separator(name_tok)
+            return None, None
 
+        if start_tok == last_tok and start_tok[0] in ("string", "char"):
+            return start_tok[1][1:-1], start_tok
+
+        if start_tok == last_tok and start_tok[0] == "text":
+            return self._extract_embedded_text(start_tok[1]), start_tok
+
+        return self._source_span(start_tok, last_tok) or last_tok[1], start_tok
+
+    def invoke_lex_module_proc(self, full_name, name_tok, lexer_rule, stmt_tok=None):
+        """Invoke a user-declared lexer through virtual module `lex` (`lex.lit_int(...)`)."""
+        raw_input, start_tok = self._consume_lex_call_input(full_name, name_tok)
+        if raw_input is None:
+            return
         norm_input, _ = normalize_lexical_stream(raw_input)
         engine = GrammarEngine(self.cur_scope)
         ok, res = engine.parse_with_lexer(lexer_rule, norm_input, require_full_match=True)
         if ok:
             display_call = self._source_span(stmt_tok or name_tok) or f"{full_name}({norm_input})"
             self.info.append(("call", display_call, "OK"))
-            self.ast.append(
-                ASTNode(
-                    "Call",
-                    name=full_name,
-                    line=name_tok[3],
-                    col=name_tok[4],
-                    input=norm_input,
-                    tree=res.to_dict(),
-                )
-            )
+            self.ast.append(ASTNode("Call", name=full_name, line=name_tok[3], col=name_tok[4], input=norm_input, tree=res.to_dict()))
         else:
             self.err(f"{res} (input: {norm_input!r})", start_tok)
-
         self.expect_sentence_separator(name_tok)
+
+    def invoke_builtin_lex_proc(self, full_name, name_tok, syntax_kw, stmt_tok=None):
+        """Invoke a built-in Language T lexical structure through `lex` (e.g. `lex.if("if (a < b) a = b;");`)."""
+        raw_input, start_tok = self._consume_lex_call_input(full_name, name_tok)
+        if raw_input is None:
+            return
+        try:
+            inner_tokens = tokenize_t(raw_input)
+        except SyntaxError as exc:
+            self.err(f"{full_name}: lexical error in input ({exc})", start_tok)
+            self.expect_sentence_separator(name_tok)
+            return
+        if not inner_tokens:
+            self.err(f'{full_name}: empty lexical input', start_tok)
+            self.expect_sentence_separator(name_tok)
+            return
+        if inner_tokens[0][1] != syntax_kw:
+            self.err(f'{full_name}: expected "{syntax_kw}" structure, got {inner_tokens[0][1]!r}', start_tok)
+            self.expect_sentence_separator(name_tok)
+            return
+        if syntax_kw in ("if", "while", "for", "switch") and (len(inner_tokens) < 2 or inner_tokens[1][1] != "("):
+            self.err(f'{full_name}: expected "(" after "{syntax_kw}"', start_tok)
+            self.expect_sentence_separator(name_tok)
+            return
+        display_call = self._source_span(stmt_tok or name_tok) or f"{full_name}({raw_input!r})"
+        self.info.append(("call", display_call, "OK"))
+        self.ast.append(ASTNode("Call", name=full_name, line=name_tok[3], col=name_tok[4], syntax=syntax_kw, input=raw_input))
+        self.expect_sentence_separator(name_tok)
+
 
     def verify(self):
         self.i = 0
@@ -1043,27 +1103,9 @@ class ModuleParser:
                         self.cur_scope = ns_entry[1]
                 continue
 
-            # Skip declarations (already processed in Pass 1)
-            if (
-                w
-                in (
-                    "class",
-                    "struct",
-                    "union",
-                    "enum",
-                    "info",
-                    "proc",
-                    "func",
-                    "event",
-                    "rule",
-                    "communicator",
-                    "extern",
-                    "text",
-                    "app",
-                    "array",
-                )
-                or w in LEXICAL_KEYWORDS
-            ):
+            # Verify causal return expressions (=> ...) on procedure declarations, then skip declaration body
+            if w in ("class", "struct", "union", "enum", "info", "proc", "func", "event", "rule", "communicator", "extern", "text", "app", "array") or w in LEXICAL_KEYWORDS:
+                self.verify_declaration_causal_returns()
                 self.skip_declaration()
                 continue
 
@@ -1083,6 +1125,14 @@ class ModuleParser:
             s, entry = self.cur_scope.resolve_path(path)
 
             # Virtual module procedure call: `lex.lit_int(32);`, `lex.lit0_int(32);`
+            if s is not None and entry[0] == "builtin-lex-proc":
+                self.invoke_builtin_lex_proc(full_name, tok, entry[1], stmt_tok=tok)
+                continue
+
+            if s is not None and entry[0] == "builtin-lex-proc":
+                self.invoke_builtin_lex_proc(full_name, tok, entry[1], stmt_tok=tok)
+                continue
+
             if s is not None and entry[0] == "lex-proc":
                 self.invoke_lex_module_proc(full_name, tok, entry[1], stmt_tok=tok)
                 continue
@@ -1107,14 +1157,14 @@ class ModuleParser:
             # Skip instance declarations: TypeName [*|&] InstanceName [, InstanceName2] [ [...] ];
             if s is not None and entry[0] in (
                     "class", "struct", "union", "enum"):
-                if self.peek()[1] in ("&", "*") and self.peek(1)[0] == "word":
+                tname = path[-1]
+                if (self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", self.cur_scope))) and self.peek(1)[0] == "word":
                     self.eat()
                 if self.peek()[0] == "word":
                     self.eat()
                     while self.peek()[1] == ",":
                         self.eat(",")
-                        if self.peek()[1] in (
-                                "&", "*") and self.peek(1)[0] == "word":
+                        if (self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", self.cur_scope))) and self.peek(1)[0] == "word":
                             self.eat()
                         if self.peek()[0] == "word":
                             self.eat()
@@ -1189,8 +1239,14 @@ class ModuleParser:
                 continue
 
             # 2b. Sentence-initial implicit application (:: omitted: x from_int(a), b = c, b=(4))
+            is_passive = (
+                self.peek()[1] == "+"
+                and self.peek(1)[0] == "word"
+                and self.peek(2)[1] in ("::", "(")
+            )
             if (
-                s is not None
+                not is_passive
+                and s is not None
                 and entry[0] in ("instance", "class")
                 and self.is_proc_name(self.peek())
             ):
@@ -1347,12 +1403,31 @@ class ModuleParser:
                     self.expect_sentence_separator(agent_tok)
                 continue
 
-            # 7. Direct association chain: Peter @ Shirt; or name @ clothSize;
+            # 2b. Sentence-initial implicit application (:: omitted: x from_int(a), b = c, b=(4))
+            if (
+                s is not None
+                and entry[0] in ("instance", "class")
+                and self.is_proc_name(self.peek())
+            ):
+                ...
+
+
+            # 7. Direct association chain: Peter @ Shirt; or Peter.name @ clothSize;
             if self.peek()[1] == "@":
                 if s is None and full_name not in BUILTIN_KEYWORDS:
                     self.warn(
                         f'"{full_name}" used in association but not declared', tok)
-                self.verify_association_chain()
+                head_scope = None
+                if s is not None:
+                    if s.kind == "class":
+                        head_scope = s
+                    elif isinstance(entry[1], Scope):
+                        head_scope = entry[1]
+                    elif entry[0] == "instance":
+                        _, cls_entry = self.cur_scope.resolve(entry[1])
+                        if cls_entry and isinstance(cls_entry[1], Scope):
+                            head_scope = cls_entry[1]
+                self.verify_association_chain(head_scope=head_scope)
                 continue
 
             # 8. General identifier usage check
@@ -1373,10 +1448,11 @@ class ModuleParser:
                         (
                             "implicit-lexer",
                             f"{lexer_name}({name})",
-                            parse_node.to_dict(),
+                            "OK",
                         )
                     )
                     self.ast.append(
+
                         ASTNode(
                             "ImplicitLexerMatch",
                             name=name,
@@ -1427,7 +1503,7 @@ class ModuleParser:
 
         self.verify_association_chain()
 
-    def verify_association_chain(self):
+    def verify_association_chain(self, head_scope=None):
         """Verify @ target or @[ target1, target2 ] after an entity."""
         last_tok = self.peek()
         while self.peek()[1] == "@":
@@ -1436,22 +1512,37 @@ class ModuleParser:
                 self.eat("[")
                 while not self.at_end() and self.peek()[1] != "]":
                     if self.peek()[0] == "word":
-                        self.verify_assoc_item()
+                        self.verify_assoc_item(head_scope=head_scope)
                     else:
                         self.eat()
                 if self.peek()[1] == "]":
                     last_tok = self.eat("]")
             elif self.peek()[0] == "word":
-                self.verify_assoc_item()
+                self.verify_assoc_item(head_scope=head_scope)
+        while self.peek()[1] == "." and self.peek(1)[0] == "word":
+            self.eat(".")
+            m_tok = self.eat()
+            m_name = m_tok[1]
+            m_s, m_entry = (head_scope.resolve(m_name) if head_scope else (None, None))
+            if m_s is None:
+                m_s, m_entry = self.cur_scope.resolve(m_name)
+            if self.peek()[1] == "(":
+                self.verify_call(m_name, m_tok, m_s, m_entry)
+                return
+            elif m_s is None:
+                self.warn(f'"{m_name}" not declared', m_tok)
+            last_tok = m_tok
         self.info.append(("assoc", "OK", "OK"))
         self.expect_sentence_separator(last_tok)
 
-    def verify_assoc_item(self):
+    def verify_assoc_item(self, head_scope=None):
         item_tok = self.eat()
         iname = item_tok[1]
         if iname in BUILTIN_KEYWORDS:
             return
-        s, entry = self.cur_scope.resolve(iname)
+        s, entry = (head_scope.resolve(iname) if head_scope else (None, None))
+        if not s:
+            s, entry = self.cur_scope.resolve(iname)
 
         if self.peek()[1] == "(":
             self.eat("(")
@@ -1540,6 +1631,10 @@ class ModuleParser:
             return
 
         kind = entry[0]
+
+        if kind == "builtin-lex-proc":
+            self.invoke_builtin_lex_proc(name, name_tok, entry[1], stmt_tok=stmt_tok)
+            return
 
         if kind == "lex-proc":
             self.invoke_lex_module_proc(name, name_tok, entry[1], stmt_tok=stmt_tok)
@@ -1658,7 +1753,154 @@ class ModuleParser:
                 depth -= 1
             self.eat()
 
+    def verify_declaration_causal_returns(self):
+        """Inspect a declaration at self.i for any `=> <expr>` causal return signatures and verify them."""
+        save_i = self.i
+        kw = self.eat()[1]
+        if kw in ("app", "extern") and self.peek()[1] in ("proc", "func", "event", "rule"):
+            kw = self.eat()[1]
+
+        # If this is a class/struct/union with a body `{ ... }`, enter its scope and check member procs
+        if kw in ("class", "struct", "union"):
+            cname = None
+            if self.peek()[1] == "<<":
+                cname = self.read_commented_name()
+            elif self.peek()[0] == "word":
+                cname = self.eat()[1]
+            _, cls_entry = self.cur_scope.resolve(cname) if cname else (None, None)
+            cls_scope = cls_entry[1] if (cls_entry and isinstance(cls_entry[1], Scope)) else self.cur_scope
+            if self.peek()[1] == "<":
+                self.skip_balanced("<", ">")
+            if self.peek()[1] == ":":
+                self.eat(":")
+                if self.peek()[0] == "word":
+                    self.eat()
+            if self.peek()[1] == "[":
+                self.skip_balanced("[", "]")
+            if self.peek()[1] == "{":
+                self.eat("{")
+                prev_scope = self.cur_scope
+                self.cur_scope = cls_scope
+                while not self.at_end() and self.peek()[1] != "}":
+                    sub_w = self.peek()[1]
+                    if sub_w in ("app", "extern", "proc", "func", "event", "rule"):
+                        self.verify_declaration_causal_returns()
+                        self.skip_declaration()
+                    else:
+                        self.eat()
+                self.cur_scope = prev_scope
+            self.i = save_i
+            return
+
+        if kw in ("proc", "func", "event", "rule", "cfunc"):
+            if self.peek()[1] == "<":
+                self.skip_balanced("<", ">")
+            pname = self.read_proc_name() if self.is_proc_name(self.peek()) else None
+            target_scope = self.cur_scope
+            if pname and self.peek()[1] == "::":
+                self.eat("::")
+                _, owner_entry = self.cur_scope.resolve(pname)
+                if owner_entry and isinstance(owner_entry[1], Scope):
+                    target_scope = owner_entry[1]
+                qname = self.read_proc_name()
+                if qname:
+                    pname = qname
+            if self.peek()[1] == "<":
+                self.skip_balanced("<", ">")
+            if self.peek()[1] == "(":
+                self.skip_balanced("(", ")")
+            if self.peek()[1] == "/" and self.peek(1)[1] == "priority":
+                self.eat("/")
+                self.eat("priority")
+                if self.peek()[1] == "(":
+                    self.skip_balanced("(", ")")
+            if self.peek()[1] == "=>":
+                arrow_tok = self.eat("=>")
+                expr_tokens = []
+                while not self.at_end() and self.peek()[1] not in (";", "{"):
+                    expr_tokens.append(self.eat())
+                self.verify_causal_return_expr(pname or "<proc>", arrow_tok, expr_tokens, target_scope)
+
+        self.i = save_i
+
+    def verify_causal_return_expr(self, proc_name, arrow_tok, expr_tokens, scope):
+        """Verify tokens after `=>` in a procedure signature (e.g. `=> new *@{tp};` or `=> effect();`)."""
+        if not expr_tokens:
+            self.err(f'"{proc_name}": empty causal return expression after "=>"', arrow_tok)
+            return
+
+        prev_scope = self.cur_scope
+        self.cur_scope = scope
+        try:
+            idx = 0
+            while idx < len(expr_tokens):
+                tok = expr_tokens[idx]
+                val = tok[1]
+
+                # `new` constructor/allocator expression (e.g., `new *@{tp}`)
+                if val == "new":
+                    if idx + 1 >= len(expr_tokens):
+                        self.err(f'"{proc_name}": "new" in causal return missing target type/operator', tok)
+                        return
+                    nxt = expr_tokens[idx + 1]
+                    if nxt[1] in OPERATOR_PROC_NAMES:
+                        s, entry = scope.resolve(nxt[1])
+                        if not s:
+                            self.warn(f'"{proc_name}": operator "{nxt[1]}" in causal return not declared in scope', nxt)
+                        idx += 2
+                        continue
+                    elif nxt[0] == "word":
+                        s, _ = scope.resolve(nxt[1])
+                        if not s and nxt[1] not in BUILTIN_KEYWORDS:
+                            self.warn(f'"{proc_name}": type "{nxt[1]}" after "new" in causal return not declared', nxt)
+                        idx += 2
+                        continue
+
+                # Association qualifier `@` followed by `{tp}` or `target`
+                if val == "@":
+                    if idx + 1 >= len(expr_tokens):
+                        self.err(f'"{proc_name}": dangling "@" in causal return expression', tok)
+                        return
+                    nxt = expr_tokens[idx + 1]
+                    if nxt[1] == "{":
+                        idx += 2
+                        if idx >= len(expr_tokens) or expr_tokens[idx][1] == "}":
+                            self.err(f'"{proc_name}": empty "@{{...}}" association in causal return', nxt)
+                            return
+                        while idx < len(expr_tokens) and expr_tokens[idx][1] != "}":
+                            inner_tok = expr_tokens[idx]
+                            if inner_tok[0] == "word" and inner_tok[1] not in BUILTIN_KEYWORDS:
+                                s, _ = scope.resolve(inner_tok[1])
+                                if not s:
+                                    self.warn(f'"{proc_name}": "{inner_tok[1]}" in causal association "@{{...}}" not declared', inner_tok)
+                            idx += 1
+                        if idx >= len(expr_tokens) or expr_tokens[idx][1] != "}":
+                            self.err(f'"{proc_name}": unclosed "@{{" in causal return expression', nxt)
+                            return
+                        idx += 1
+                        continue
+                    elif nxt[0] == "word" and nxt[1] not in BUILTIN_KEYWORDS:
+                        s, _ = scope.resolve(nxt[1])
+                        if not s:
+                            self.warn(f'"{proc_name}": "{nxt[1]}" after "@" in causal return not declared', nxt)
+                        idx += 2
+                        continue
+
+                # General identifier / event / procedure reference in causal return
+                if tok[0] == "word" and val not in BUILTIN_KEYWORDS:
+                    s, _ = scope.resolve(val)
+                    if not s:
+                        self.warn(f'"{proc_name}": causal return target "{val}" not declared', tok)
+
+                idx += 1
+
+            summary = "".join(t[1] for t in expr_tokens)
+            self.info.append(("causal-return", f"{proc_name} => {summary}", "OK"))
+        finally:
+            self.cur_scope = prev_scope
+
     def skip_declaration(self):
+
         kw = self.eat()[1]
         if kw in ('app', 'extern') and self.peek()[1] in ('proc', 'func', 'event', 'rule'):
             kw = self.eat()[1]

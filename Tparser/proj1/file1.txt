@@ -11,7 +11,8 @@ Cloth Shirt;
 
 Peter @ Shirt;
 Peter . { name = "Peter"; clothSize = 'M' };
-name@clothSize;
+name@clothSize;		//wrong name is in Peter scope
+Peter.name@clothSize;	//correct closeSize on the same level as name
 measureClothSize(Peter, Shirt, 'M');
 unknownProc(Peter);	//error unknown procedure
 

@@ -76,7 +76,7 @@ text raw_num = <<<NUM
 -42
 NUM;
 
-lit_int(raw_num)		//wrong, lexers parameters exactly define the seqeuence of characters
+lit_int(raw_num);		//wrong, lexers parameters exactly define the seqeuence of characters
 raw_num				//OK, implicit lit_int
 
 lit_int 32;				//wrong, lexer name is not allowed
@@ -89,7 +89,7 @@ lexer lit0_int(sentence int_literal); //name has to be given
 lit0_int 32;			//OK
 lit0_int xxx;			//wrong
 lit0_int (32);			//wrong, functional notation is not allowed 
-lex.lit0_int (32);			//OK, functional notation is allowed
+lex.lit0_int (32);		//OK, functional notation is allowed
 
 
 lexer implicit lit_float(sentence float_literal);
@@ -122,6 +122,7 @@ char::{
     info <<compare>> {==, !=, <, >, <=, >=} (char op2)/priority(+10);
     proc to_int(out int code);
     proc = (char src)/priority(+2);
+    proce*();
 };
 
 // ----------------------------------------------------------------------------
@@ -184,10 +185,10 @@ c::=('A');
 float x;
 
 x::from_int(a);
-
 x from_int(a);
-
 x   	from_int(a);
+
+
 
 //C constracts 
 char* p_char;

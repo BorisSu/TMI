@@ -159,12 +159,17 @@ class GrammarParser:
 
             if self.p.is_word_like(tok):
                 ref_tok = self.p.eat()
-                item = GrammarItem('ref', ref_tok[1], tok=ref_tok)
+                ref_parts = [ref_tok[1]]
+                while self.p.peek()[1] == '.' and self.p.is_word_like(self.p.peek(1)):
+                    self.p.eat('.')
+                    ref_parts.append(self.p.eat()[1])
+                item = GrammarItem('ref', '.'.join(ref_parts), tok=ref_tok)
                 self._parse_modifiers(item)
                 items.append(item)
                 if self.p.peek()[1] == ';':
                     self.p.eat(';')
                 continue
+
 
             self.p.eat()
 
@@ -224,7 +229,7 @@ class GrammarParser:
                 ref = item.value
                 if ref in BUILTIN_LEXICAL_ATOMS or self.p.is_type_name(ref, scope):
                     continue
-                s, entry = scope.resolve(ref)
+                s, entry = scope.resolve_path(ref.split('.')) if '.' in ref else scope.resolve(ref)
                 if not s or entry[0] not in ('lexical-rule', 'class', 'enum', 'struct', 'union'):
                     self.p.err(f'unknown lexical element "{ref}" in "{owner_name}"', item.tok)
 
@@ -242,13 +247,20 @@ class ParseNode:
         self.fields = fields or {}
 
     def to_dict(self):
+        if self.rule_name.endswith(('word', 'literal')):
+            return {'rule': self.rule_name, 'text': self.text}
+
         out = {'rule': self.rule_name, 'text': self.text}
         if self.fields:
             out['fields'] = {
-                k: (v.to_dict() if isinstance(v, ParseNode) else v)
+                k: (
+                    [x.to_dict() if isinstance(x, ParseNode) else x for x in v]
+                    if isinstance(v, list)
+                    else (v.to_dict() if isinstance(v, ParseNode) else v)
+                )
                 for k, v in self.fields.items()
             }
-        if self.children:
+        if self.children and len(self.children) > len(self.fields):
             out['children'] = [
                 c.to_dict() if isinstance(c, ParseNode) else c
                 for c in self.children
@@ -419,25 +431,33 @@ class GrammarEngine:
         if len(lit) >= 2 and (
             (lit[0] == '"' and lit[-1] == '"') or
             (lit[0] == "'" and lit[-1] == "'") or
-            (lit[0] == '“' and lit[-1] == '”') or
-            (lit[0] == '‘' and lit[-1] == '’')
+            (lit[0] in ('“', '”') and lit[-1] in ('“', '”')) or
+            (lit[0] in ('‘', '’') and lit[-1] in ('‘', '’'))
         ):
             inner = lit[1:-1]
             return inner.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\')
         return lit
 
     def _match_ref(self, ref_name, text, pos):
-        # 1. Check user-defined lexical rules in Scope first (allows overriding built-ins like `lexword`)
-        _, entry = self.scope.resolve(ref_name)
+        # 1. Check user-defined lexical rules in Scope first (supports dot-qualified paths like CPP.int_literal)
+        found_scope, entry = self.scope.resolve_path(ref_name.split('.')) if '.' in ref_name else self.scope.resolve(ref_name)
+
         if entry and entry[0] == 'lexical-rule':
             rule = entry[1]
-            if rule.kind in ('sentence', 'lexphrase'):
-                is_token_rule = rule.name.endswith(('word', 'literal'))
-                return self._match_sequence(rule.name, rule.items, text, pos, skip_between=not is_token_rule)
-            elif rule.kind == 'lexunion':
-                return self._match_union(rule.name, rule.items, text, pos)
-            elif rule.kind == 'typedef':
-                return self._match_sequence(rule.name, rule.items, text, pos, skip_between=False)
+            prev_scope = self.scope
+            if found_scope is not None:
+                self.scope = found_scope
+            try:
+                if rule.kind in ('sentence', 'lexphrase'):
+                    is_token_rule = rule.name.endswith(('word', 'literal'))
+                    return self._match_sequence(rule.name, rule.items, text, pos, skip_between=not is_token_rule)
+                elif rule.kind == 'lexunion':
+                    return self._match_union(rule.name, rule.items, text, pos)
+                elif rule.kind == 'typedef':
+                    return self._match_sequence(rule.name, rule.items, text, pos, skip_between=False)
+            finally:
+                self.scope = prev_scope
+
 
         # 2. Built-in lexical atoms (Spec 1.3 & 2.18)
         if ref_name == 'void':
@@ -499,6 +519,38 @@ class GrammarEngine:
             self._record_fail(pos, 'char')
             return False, pos, None
 
+        if ref_name == 'int_literal':
+             m = re.match(r'[+-]?\d+', text[pos:])
+             if m:
+                 val = m.group(0)
+                 return True, pos + len(val), ParseNode('int_literal', val)
+             self._record_fail(pos, 'int_literal')
+             return False, pos, None
+
+        if ref_name == 'float_literal':
+             m = re.match(r'[+-]?\d+\.\d+', text[pos:])
+             if m:
+                 val = m.group(0)
+                 return True, pos + len(val), ParseNode('float_literal', val)
+             self._record_fail(pos, 'float_literal')
+             return False, pos, None
+
+        if ref_name == 'char_literal':
+             m = re.match(r"(?:'(?:\\.|[^'])'|‘(?:\\.|[^’])’)", text[pos:])
+             if m:
+                 val = m.group(0)
+                 return True, pos + len(val), ParseNode('char_literal', val)
+             self._record_fail(pos, 'char_literal')
+             return False, pos, None
+
+        if ref_name == 'string_literal':
+             m = re.match(r'(?:"(?:\\.|[^"])*"|“(?:\\.|[^”])*”)', text[pos:])
+             if m:
+                 val = m.group(0)
+                 return True, pos + len(val), ParseNode('string_literal', val)
+             self._record_fail(pos, 'string_literal')
+             return False, pos, None
+
         self._record_fail(pos, ref_name)
         return False, pos, None
 
@@ -524,14 +576,14 @@ class GrammarEngine:
 
         return False, pos, None
 
-    def _match_item_with_quantifier(self, item, text, pos, skip_between):
+    def _match_item_with_quantifier(self, item, text, pos, skip_between, default_min=0):
         if not item.repeat:
             ok, next_pos, node = self._match_single_item(item, text, pos)
             return ok, next_pos, ([node] if ok else [])
 
-        min_rep, max_rep = 0, None
+        min_rep, max_rep = default_min, None
         if item.bounds:
-            min_rep = item.bounds[0] if item.bounds[0] is not None else 0
+            min_rep = item.bounds[0] if item.bounds[0] is not None else default_min
             max_rep = item.bounds[1]
 
         matched_nodes = []
@@ -556,12 +608,17 @@ class GrammarEngine:
         curr = pos
         children = []
         fields = {}
+        # Inside token rules (*word, *literal), unbounded `..` (e.g. `digit..`) requires at least 1 match
+        default_min = 1 if not skip_between else 0
 
         for idx, item in enumerate(items):
             if skip_between and idx > 0:
                 curr = self._skip_ws(text, curr)
 
-            ok, next_pos, nodes = self._match_item_with_quantifier(item, text, curr, skip_between)
+            ok, next_pos, nodes = self._match_item_with_quantifier(
+                item, text, curr, skip_between, default_min=default_min
+            )
+
             if not ok:
                 return False, pos, None
 
