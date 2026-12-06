@@ -5,7 +5,7 @@ class Type:
 
 FUNDAMENTAL = {
     t: Type(t, 'fundamental')
-    for t in ('int', 'float', 'char', 'bool', 'string', 'byte', 'bit', 'object', 'entity', 'event', 'text')
+    for t in ('int', 'float', 'double', 'char', 'bool', 'string', 'byte', 'bit', 'object', 'entity', 'event', 'text')
 }
 
 def compatible(actual, formal):
@@ -19,6 +19,9 @@ def compatible(actual, formal):
     if formal in FUNDAMENTAL and actual in FUNDAMENTAL:
         return (formal, actual) in {
             ('float', 'int'),
+            ('double', 'float'),
+            ('double', 'int'),
+            ('float', 'double'),
             ('int', 'char'),
             ('int', 'bit'),
             ('string', 'char'),

@@ -43,3 +43,95 @@ text raw_num = <<<
 
 text raw_num = <<< -42 >>>
 
+//Procedures and lexers also be enumerated as any other entities. 
+proc add(int a, int b, out int res);
+proc sub(int a, int b, out int res);
+CPP.int result
+enum ArithOp (proc(int, int, out int)) { add, sub };
+
+ArithOp op := add;
+#op(10, 4, result);   // executes add(10, 4, result)
+
+lexer lit_int(sentence int_literal);
+lexer lit_float(sentence float_literal);
+enum NumberLexer (lexer) { lit_int, lit_float };
+namespace prepost
+{
+	proc inc(int &x);
+	func neg int(int x);
+
+	#inc a;          	// equivalent to #inc(a)
+	neg a;           	// equivalent to neg(a)
+	//Postfix Unary Form is declared with an empty leading parameter slot
+	proc ++(, int &x);          	// postfix increment: x++
+	func ! int(, int x);        	// postfix factorial: x!
+
+	#a++;                       	// equivalent to #++(a)
+	5!;                         	// equivalent to !(5)
+	//A procedure without parameters declared inside a type usespace automatically acts as a postfix unary operator on instances of Type:
+	int::{ proc ++(); };
+	#a++;            	// equivalent to #a::++()
+}
+
+namespace sec2_20
+{
+    class Account 
+    {
+    public:
+        const char* owner;
+        double balance;
+    }
+    [
+        proc deposit(Account &acc, double amount) 
+        {
+            if (amount > 0.0) { acc.balance += amount; }    
+        };
+    ];
+
+    Account ac{"Alice", 100.0};
+    ac@deposit(15.0);     // Indicative: expresses an occurrence (event) of deposit associated with ac
+    #ac@deposit(15.0);    // Imperative: commands execution of deposit on ac
+   
+   // Alternatively, T defines class methods as members of an application usespace attached directly to the class
+    class Account 
+    {
+    public:
+        const char* owner;
+        double balance;
+    }::
+    {
+        proc deposit(double amount) 
+        {
+            if (amount > 0.0) { balance += amount; }    
+        };
+    };
+
+    Account ac{"Alice", 100.0};
+    ac::deposit(15.0);    // Indicative: informs that deposit occurred on ac
+    ac deposit(15.0);     // Indicative shorthand at the start of a sentence
+    #ac::deposit(15.0);   // Imperative: commands execution of deposit on ac
+    
+    //T however, can emulate C++ notation it by storing an explicit procedure reference inside the class
+    // Bound to an associated procedure (from Representation 1):
+    
+    class Account 
+    {
+    public:
+        const char* owner;
+        double balance;
+        proc deposit := it@deposit;
+    };
+
+    // Or bound to an application usespace procedure (from Representation 2):
+    class Account 
+    {
+    public:
+        const char* owner;
+        double balance;
+        proc deposit := it::deposit;
+    };
+
+    Account ac{"Alice", 100.0};
+    #ac.deposit(15.0);    // Imperative invocation using C++-like dot syntax
+
+}

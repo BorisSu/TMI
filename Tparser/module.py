@@ -251,10 +251,12 @@ class ModuleParser:
             "struct",
             "union",
             "enum",
+            "callable-enum",
             "proc",
             "event",
             "lexical-rule",
         )
+
     
     def has_postfix_op(self, type_name, op, scope):
         _, entry = scope.resolve(type_name)
@@ -262,6 +264,16 @@ class ModuleParser:
             _, op_entry = entry[1].resolve(op)
             return op_entry is not None and op_entry[0] == "proc"
         return False
+
+    def _get_event_scope(self):
+        _, ev_entry = self.cur_scope.resolve("event")
+        if not ev_entry:
+            return None
+        if ev_entry[0] == "proc" and isinstance(ev_entry[1], tuple):
+            return ev_entry[1][1]
+        if isinstance(ev_entry[1], Scope):
+            return ev_entry[1]
+        return None
 
     def is_compatible_type(self, actual, formal):
         if compatible(actual, formal):
@@ -391,7 +403,6 @@ class ModuleParser:
                 if self.peek()[1] == ";":
                     self.eat(";")
 
-
             elif kw == "text":
                 self.eat("text")
                 if self.peek()[0] == "word":
@@ -402,7 +413,6 @@ class ModuleParser:
                         raw_tok = self.eat()[1]
                         raw_body = self._extract_embedded_text(raw_tok)
                     scope.members[name] = ("text-const", raw_body)
-                self.skip_to((";",))
                 if self.peek()[1] == ";":
                     self.eat(";")
 
@@ -429,11 +439,27 @@ class ModuleParser:
                             if self.peek()[0] == "word":
                                 scope.members[self.eat()[1]] = (
                                     "instance", tname)
+                        if self.peek()[1] == ":=":
+                            self.eat(":=")
+                            if self.is_proc_name(self.peek()):
+                                target_tok = self.peek()
+                                target_name = self.read_proc_name()
+                                _, t_entry = scope.resolve(tname)
+                                if t_entry and t_entry[0] == "callable-enum":
+                                    allowed = t_entry[1][2]
+                                    if target_name not in allowed:
+                                        self.err(
+                                            f'"{iname}": "{target_name}" is not a member of enum "{tname}" ({", ".join(allowed)})',
+                                            target_tok,
+                                        )
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
                         if self.peek()[1] == "[":
                             self.parse_attribute_block(scope)
                         if self.peek()[1] == ";":
                             self.eat(";")
                         continue
+
                 self.i += 1
 
         self.cur_scope = prev_scope
@@ -462,33 +488,41 @@ class ModuleParser:
                 self.parse_info(owner_scope)
                 self.register_info_globally(owner_scope)
                 continue
+            if kw in ("proc", "func", "rule") or (
+                kw == "event"
+                and self.peek(1)[1] != "&"
+                and self.peek(2)[1] in ("(", "{", "[", "=>", ":")
+            ):
+                self.parse_proc(kw, owner_scope, in_attr_block=True)
+                continue
             if self.peek(0)[0] == "word":
                 tname = self.peek()[1]
-                offset = 1
-                if self.peek(offset)[1] == "&" or (self.peek(offset)[1] == "*" and self.has_postfix_op(tname, "*", owner_scope)):
-                    offset += 1
-                if self.peek(offset)[0] == "word" and self.is_type_name(
-                    tname, owner_scope
-                ):
-                    self.eat()
-                    if self.peek()[1] in ("&", "*"):
+                if tname not in BUILTIN_KEYWORDS or self.is_type_name(tname, owner_scope):
+                    if self.peek(1)[1] in ("&", "*") and self.peek(2)[0] in ("word", "opword"):
                         self.eat()
-                    aname = self.eat()[1]
-                    owner_scope.members[aname] = ("field", tname)
-                    if self.peek()[1] == "[":
-                        self.parse_attribute_block(owner_scope)
-                    if self.peek()[1] == ";":
-                        self.eat(";")
-                    continue
+                        self.eat()
+                        aname = self.eat()[1]
+                        owner_scope.members[aname] = ("field", tname)
+                        if self.peek()[1] == ";":
+                            self.eat(";")
+                        continue
+                    if self.peek(1)[0] in ("word", "opword") and self.peek(1)[1] not in ("&", "*"):
+                        self.eat()
+                        aname = self.eat()[1]
+                        owner_scope.members[aname] = ("field", tname)
+                        if self.peek()[1] == ";":
+                            self.eat(";")
+                        continue
+
             self.i += 1
         if self.peek()[1] == "]":
             self.eat("]")
 
     def register_info_globally(self, src_scope):
-        """Ensure info-values declared inside [ ... ] (like after, during, before) are visible file-wide."""
-        for k, v in src_scope.members.items():
-            if isinstance(v, tuple) and v[0] == "info-value":
-                self.file.scope.members.setdefault(k, v)
+     """Ensure info-values and event attributes declared inside [ ... ] are visible file-wide."""
+     for k, v in src_scope.members.items():
+         if isinstance(v, tuple) and (v[0] == "info-value" or src_scope.name == "event"):
+             self.file.scope.members.setdefault(k, v)
 
     def parse_namespace(self, parent_scope):
         self.eat("namespace")
@@ -621,6 +655,13 @@ class ModuleParser:
         if self.peek()[1] == "[":
             self.parse_attribute_block(cls_scope)
 
+        if self.peek()[1] == "::" and self.peek(1)[1] == "{":
+            self.eat("::")
+            self.eat("{")
+            self.parse_decls(cls_scope, stop_tok="}")
+            if self.peek()[1] == "}":
+                self.eat("}")
+
         if self.peek()[1] == ";":
             self.eat(";")
 
@@ -630,10 +671,25 @@ class ModuleParser:
         if not name_tok:
             return
         ename = name_tok[1]
-        if self.peek()[1] == "(":
-            self.skip_balanced("(", ")")
-        vals = []
 
+        callable_kind = None
+        callable_params = None
+        if self.peek()[1] == "(":
+            self.eat("(")
+            if self.peek()[1] in ("proc", "func", "rule", "lexer"):
+                callable_kind = self.eat()[1]
+                if self.peek()[1] == "(":
+                    callable_params = self.parse_params()
+                while not self.at_end() and self.peek()[1] != ")":
+                    self.eat()
+                if self.peek()[1] == ")":
+                    self.eat(")")
+            else:
+                # Rewind and skip standard data base type like (int) or (int number, string name)
+                self.i -= 1
+                self.skip_balanced("(", ")")
+
+        vals = []
         if self.peek()[1] == "{":
             self.eat("{")
             while not self.at_end() and self.peek()[1] != "}":
@@ -641,15 +697,38 @@ class ModuleParser:
                 if tok[1] not in (",", ";") and (
                     tok[0] in ("word", "opword", "number") or tok[1] in OPERATOR_PROC_NAMES
                 ):
-                    vals.append(tok[1])
-                    parent_scope.members[tok[1]] = ("enum-val", ename)
+                    member_name = tok[1]
+                    vals.append(member_name)
+                    if callable_kind:
+                        s, existing = parent_scope.resolve(member_name)
+                        if not s:
+                            self.err(f'enum "{ename}": "{member_name}" is not declared', tok)
+                        elif callable_kind == "lexer":
+                            if existing[0] != "lexical-rule" or existing[1].kind != "lexer":
+                                self.err(f'enum "{ename}": "{member_name}" is not a lexer', tok)
+                        else:
+                            if existing[0] != "proc":
+                                self.err(f'enum "{ename}": "{member_name}" is not a procedure', tok)
+                            elif callable_params is not None:
+                                formals = existing[1][0] if isinstance(existing[1], tuple) else (existing[1] or [])
+                                if len(formals) != len(callable_params):
+                                    self.err(
+                                        f'enum "{ename}": "{member_name}" parameter count ({len(formals)}) does not match ({len(callable_params)})',
+                                        tok,
+                                    )
+                    else:
+                        parent_scope.members[member_name] = ("enum-val", ename)
                 self.i += 1
             if self.peek()[1] == "}":
                 self.eat("}")
 
         if self.peek()[1] == ";":
             self.eat(";")
-        parent_scope.members[ename] = ("enum", vals)
+
+        if callable_kind:
+            parent_scope.members[ename] = ("callable-enum", (callable_kind, callable_params, vals))
+        else:
+            parent_scope.members[ename] = ("enum", vals)
 
     def parse_info(self, parent_scope):
         self.eat('info')
@@ -679,6 +758,9 @@ class ModuleParser:
             if self.peek()[1] == '(':
                 self.skip_balanced('(', ')')
 
+        if parent_scope.kind == 'class':
+            params = [(parent_scope.name, 'this', 'in')] + params
+
         if info_name:
             parent_scope.members[info_name] = ('info-group', (vals, params))
         for v in vals:
@@ -690,7 +772,7 @@ class ModuleParser:
         elif self.peek()[1] == ';':
             self.eat(';')
 
-    def parse_proc(self, kw, parent_scope):
+    def parse_proc(self, kw, parent_scope, in_attr_block=False):
         self.eat(kw)
         if self.peek()[1] == "<" and self.peek(1)[1] != "(":
             self.skip_balanced("<", ">")
@@ -702,13 +784,28 @@ class ModuleParser:
             for ftype, pname, _ in params:
                 if pname:
                     parent_scope.members[pname] = ("anon-param", ftype)
-            if self.peek()[1] == "[":
-                self.parse_attribute_block(parent_scope)
-            if self.peek()[1] == "{":
-                self.skip_balanced("{", "}")
-            elif self.peek()[1] == ";":
+        if self.peek()[0] == "word" and self.peek(1)[1] == "[":
+            ev_name = self.eat()[1]
+            _, existing_ev = parent_scope.resolve(ev_name)
+            ev_scope = (
+                existing_ev[1]
+                if (existing_ev and isinstance(existing_ev[1], Scope))
+                else Scope(ev_name, "class", parent_scope)
+            )
+            parent_scope.members[ev_name] = ("class", ev_scope)
+            self.parse_attribute_block(ev_scope)
+            if self.peek()[1] == ";":
                 self.eat(";")
             return
+
+        if self.peek()[1] == "[":
+            ev_scope = self._get_event_scope() or Scope(kw, "class", parent_scope)
+            parent_scope.members.setdefault(kw, ("class", ev_scope))
+            self.parse_attribute_block(ev_scope)
+            if self.peek()[1] == ";":
+                self.eat(";")
+            return
+
 
         # Commented unnamed proc: proc <<prc>>(...)
         if self.peek()[1] == '<<':
@@ -730,6 +827,14 @@ class ModuleParser:
                 self.eat(';')
             return
 
+        if self.peek()[1] == "[":
+            ev_scope = self._get_event_scope() or Scope(kw, "class", parent_scope)
+            parent_scope.members.setdefault(kw, ("class", ev_scope))
+            self.parse_attribute_block(ev_scope)
+            if self.peek()[1] == ";":
+                self.eat(";")
+            return
+
         pname = self.read_proc_name()
         if not pname:
             return
@@ -749,7 +854,12 @@ class ModuleParser:
             if qname:
                 pname = qname
 
-        proc_scope = Scope(pname, "proc", target_scope)
+        existing_ev = target_scope.members.get(pname) if pname == "event" else None
+        if existing_ev and isinstance(existing_ev[1], Scope):
+            proc_scope = existing_ev[1]
+        else:
+            proc_scope = Scope(pname, "proc", target_scope)
+
         if self.peek()[1] == "<":
             self.parse_template_params(proc_scope)
 
@@ -772,21 +882,44 @@ class ModuleParser:
             while not self.at_end() and self.peek()[1] not in (";", "{"):
                 causal_tokens.append(self.eat())
 
+        prev_member = target_scope.members.get(pname)
         entry_kind = "class" if kw == "event" else "proc"
-        payload = proc_scope if kw == "event" else (params, proc_scope, causal_tokens)
+        payload = (
+            proc_scope
+            if kw == "event"
+            else (params, proc_scope, causal_tokens, in_attr_block)
+        )
         target_scope.members[pname] = (entry_kind, payload)
         if target_scope.kind == "class":
             self.file.scope.members.setdefault(
-                pname, ("proc", (params, proc_scope, causal_tokens)))
-
+                pname, ("proc", (params, proc_scope, causal_tokens, in_attr_block))
+            )
 
         if self.peek()[1] == "[":
             self.parse_attribute_block(proc_scope)
 
         if self.peek()[1] == ":=":
+            self.eat(":=")
+            if self.peek()[1] == "it" and self.peek(1)[1] in ("::", "@"):
+                self.eat("it")
+                sep = self.eat()[1]
+
+                if self.is_proc_name(self.peek()):
+                    alias_target = self.read_proc_name()
+                    t_entry = prev_member if alias_target == pname else None
+                    if not t_entry or not (t_entry[0] == "proc" and isinstance(t_entry[1], tuple) and t_entry[1][0]):
+                        _, t_entry = target_scope.resolve(alias_target)
+                    if not t_entry or not (t_entry[0] == "proc" and isinstance(t_entry[1], tuple) and t_entry[1][0]):
+                        _, t_entry = self.file.scope.resolve(alias_target)
+                    if t_entry and t_entry[0] == "proc" and isinstance(t_entry[1], tuple):
+                        aliased_params = t_entry[1][0]
+                        if sep == "@" and aliased_params and self.is_compatible_type(target_scope.name, aliased_params[0][0]):
+                            aliased_params = aliased_params[1:]
+                        target_scope.members[pname] = ("proc", (aliased_params, proc_scope, causal_tokens))
             self.skip_to((";",))
             if self.peek()[1] == ";":
                 self.eat(";")
+
         elif self.peek()[1] == "{":
             self.eat("{")
             self.parse_decls(proc_scope, stop_tok="}")
@@ -816,6 +949,9 @@ class ModuleParser:
         if self.peek()[1] != "(":
             return params
         self.eat("(")
+        leading_empty = (self.peek()[1] == ",")
+        if leading_empty:
+            self.eat(",")
         while not self.at_end() and self.peek()[1] != ")":
             is_out = False
             if self.peek()[1] in ("out", "local"):
@@ -846,6 +982,9 @@ class ModuleParser:
 
         if self.peek()[1] == ")":
             self.eat(")")
+        if leading_empty and len(params) == 1:
+            tname, pname, _ = params[0]
+            params[0] = (tname, pname, "postfix")
         return params
 
     def parse_template_params(self, target_scope):
@@ -1087,6 +1226,10 @@ class ModuleParser:
                 w = tok[1]
 
             if not self.is_word_like(tok):
+                if w == "}" and self.peek(1)[1] == "@":
+                    self.eat("}")
+                    self.verify_association_chain(head_scope=self._get_event_scope())
+                    continue
                 self.eat()
                 continue
 
@@ -1154,9 +1297,9 @@ class ModuleParser:
             if self.peek()[1] == "..":
                 self.eat("..")
 
-            # Skip instance declarations: TypeName [*|&] InstanceName [, InstanceName2] [ [...] ];
+            # Skip instance declarations: TypeName [*|&] InstanceName [, InstanceName2] [ := init ] [ [...] ];
             if s is not None and entry[0] in (
-                    "class", "struct", "union", "enum"):
+                    "class", "struct", "union", "enum", "callable-enum"):
                 tname = path[-1]
                 if (self.peek()[1] == "&" or (self.peek()[1] == "*" and self.has_postfix_op(tname, "*", self.cur_scope))) and self.peek(1)[0] == "word":
                     self.eat()
@@ -1168,14 +1311,35 @@ class ModuleParser:
                             self.eat()
                         if self.peek()[0] == "word":
                             self.eat()
+                    if self.peek()[1] == ":=":
+                        self.skip_to((";",))
+                    if self.peek()[1] == "{":
+                        self.skip_balanced("{", "}")
                     if self.peek()[1] == "[":
                         self.skip_balanced("[", "]")
                     if self.peek()[1] == ";":
                         self.eat(";")
                     continue
 
+            # 0. Dot-qualified member call: #ac.deposit(15.0);
+            if len(path) >= 2 and self.peek()[1] == "(":
+                head_s, head_entry = self.cur_scope.resolve(path[0])
+                recv_type = head_entry[1] if (head_s is not None and head_entry[0] in ("instance", "field", "anon-param")) else False
+                self.verify_call(
+                    full_name,
+                    tok,
+                    s,
+                    entry,
+                    is_imperative=is_imperative,
+                    stmt_tok=tok,
+                    receiver_bound=recv_type,
+                )
+                continue
+        
             # 1. Object/Instance constraint or application: Peter . { name = "Peter"; ... }
             if self.peek()[1] == "." and self.peek(1)[1] == "{":
+
+
                 self.eat(".")
                 self.eat("{")
                 if s is None:
@@ -1226,7 +1390,8 @@ class ModuleParser:
                     if m_s is None:
                         m_s, m_entry = self.cur_scope.resolve(m_name)
                     if self.peek()[1] == "@" and m_s is None:
-                        self.verify_association_chain()
+                        self.verify_association_chain(head_scope=self._get_event_scope())
+                        continue
                     else:
                         self.verify_call(
                             f"{full_name}::{m_name}",
@@ -1235,8 +1400,9 @@ class ModuleParser:
                             m_entry,
                             is_imperative=is_imperative,
                             stmt_tok=tok,
+                            receiver_bound=(entry[1] if (s is not None and entry and entry[0] == "instance") else False),
                         )
-                continue
+                        continue
 
             # 2b. Sentence-initial implicit application (:: omitted: x from_int(a), b = c, b=(4))
             is_passive = (
@@ -1266,8 +1432,43 @@ class ModuleParser:
                     if target_scope
                     else (None, None)
                 )
-                if m_s is None:
+                in_owner_scope = False
+                if m_s is not None:
+                    in_owner_scope = True
+                else:
                     m_s, m_entry = self.cur_scope.resolve(m_name)
+
+                # Postfix / infix info statement: `grass green;` or `a < b;` (Spec 2.11)
+                if m_s is not None and m_entry[0] == "info-value" and self.peek()[1] != "(":
+                    info_params = m_entry[1][1] if isinstance(m_entry[1], tuple) else []
+                    if len(info_params) < 2:
+                        self.err(f'info "{m_name}" is prefix-only and cannot be used in postfix position after "{full_name}"', m_tok)
+                    elif info_params[1][0] != "out":
+                        if not self.at_end() and self.peek()[1] not in (";", ",", ")", "]", "}", "@"):
+                            arg2_tok = self.eat()
+                            a2_type = self.infer_type(arg2_tok[1])
+                            f2_type = info_params[1][0]
+                            if not self.is_compatible_type(a2_type, f2_type):
+                                self.err(f"{m_name}: operand 2 type {a2_type} vs formal {f2_type}", arg2_tok)
+                    self.info.append(("info", f"{full_name} {m_name}", "OK"))
+                    self.expect_sentence_separator(m_tok)
+                    continue
+
+                # Top-level postfix unary operator: `a++;` where `proc ++(, int &x)`
+                if not in_owner_scope and m_s is not None and m_entry[0] == "proc" and self.peek()[1] != "(":
+                    formals = m_entry[1][0] if isinstance(m_entry[1], tuple) else (m_entry[1] or [])
+                    if not (len(formals) == 1 and formals[0][2] == "postfix"):
+                        self.err(f'"{m_name}" is not declared as a postfix operator (expected "(, {entry[1]} ...)")', m_tok)
+                    else:
+                        ftype = formals[0][0]
+                        atype = self.infer_type(full_name)
+                        if not self.is_compatible_type(atype, ftype):
+                            self.err(f"{m_name}: operand type {atype} vs formal {ftype}", tok)
+                        self.info.append(("call", f"{full_name} {m_name}", "OK"))
+                        self.ast.append(ASTNode("Call", name=m_name, line=m_tok[3], col=m_tok[4], args=[full_name]))
+                        self.expect_sentence_separator(m_tok)
+                        continue
+
                 self.verify_call(
                     f"{full_name} {m_name}",
                     m_tok,
@@ -1275,6 +1476,7 @@ class ModuleParser:
                     m_entry,
                     is_imperative=is_imperative,
                     stmt_tok=tok,
+                    receiver_bound=(entry[1] if entry[0] == "instance" else False),
                 )
                 continue
 
@@ -1329,6 +1531,10 @@ class ModuleParser:
 
             # 5. Procedure / Info / Attribute constraint call: p(3, 12.5), measureClothSize(...), during(...)
             if self.peek()[1] == "(":
+                if s is None:
+                    _, ev_entry = self.cur_scope.resolve("event")
+                    if ev_entry and isinstance(ev_entry[1], Scope):
+                        s, entry = ev_entry[1].resolve(full_name)
                 self.verify_call(full_name, tok, s, entry,
                                  is_imperative=is_imperative)
                 while self.peek()[1] == "." and self.peek(1)[0] == "word":
@@ -1430,7 +1636,11 @@ class ModuleParser:
                 self.verify_association_chain(head_scope=head_scope)
                 continue
 
-            # 8. General identifier usage check
+            # 8. General identifier usage check (also check stdlib `event` scope for event tenses/attributes like `was`)
+            if s is None and full_name not in BUILTIN_KEYWORDS:
+                _, ev_entry = self.cur_scope.resolve("event")
+                if ev_entry and isinstance(ev_entry[1], Scope):
+                    s, entry = ev_entry[1].resolve(full_name)
             if s is None and full_name not in BUILTIN_KEYWORDS:
                 self.warn(f'"{full_name}" used but not declared', tok)
 
@@ -1501,7 +1711,16 @@ class ModuleParser:
                     arg_tok,
                 )
 
-        self.verify_association_chain()
+        head_scope = None
+        if scope_found:
+            if isinstance(entry[1], Scope):
+                head_scope = entry[1]
+            elif entry[0] == "proc" and isinstance(entry[1], tuple):
+                head_scope = entry[1][1]
+        if head_scope is None:
+            head_scope = self._get_event_scope()
+        self.verify_association_chain(head_scope=head_scope)
+
 
     def verify_association_chain(self, head_scope=None):
         """Verify @ target or @[ target1, target2 ] after an entity."""
@@ -1543,6 +1762,14 @@ class ModuleParser:
         s, entry = (head_scope.resolve(iname) if head_scope else (None, None))
         if not s:
             s, entry = self.cur_scope.resolve(iname)
+        if not s:
+            ev_scope = self._get_event_scope()
+            if ev_scope:
+                s, entry = ev_scope.resolve(iname)
+        if not s:
+            _, obj_entry = self.cur_scope.resolve("object")
+            if obj_entry and isinstance(obj_entry[1], Scope):
+                s, entry = obj_entry[1].resolve(iname)
 
         if self.peek()[1] == "(":
             self.eat("(")
@@ -1611,7 +1838,7 @@ class ModuleParser:
             self.eat()
         return args
 
-    def verify_call(self, name, name_tok, s, entry, is_imperative=False, stmt_tok=None):
+    def verify_call(self, name, name_tok, s, entry, is_imperative=False, stmt_tok=None, receiver_bound=False):
         if self.peek()[1] == "(":
             self.eat("(")
             actuals = self.collect_call_args()
@@ -1625,7 +1852,9 @@ class ModuleParser:
         if not s:
             self.warn(f"{name}: called but not declared", name_tok)
             if self.peek()[1] == "@":
-                self.verify_association_chain()
+                _, ev_entry = self.cur_scope.resolve("event")
+                ev_scope = ev_entry[1] if (ev_entry and isinstance(ev_entry[1], Scope)) else None
+                self.verify_association_chain(head_scope=ev_scope)
             else:
                 self.expect_sentence_separator(name_tok)
             return
@@ -1647,10 +1876,46 @@ class ModuleParser:
         if kind in ('class', 'info-value', 'info-group', 'field', 'anon-param'):
             self.info.append((kind, f'{name}({len(actuals)})', 'OK'))
             if self.peek()[1] == '@':
-                self.verify_association_chain()
+                _, ev_entry = self.cur_scope.resolve("event")
+                ev_scope = ev_entry[1] if (ev_entry and isinstance(ev_entry[1], Scope)) else None
+                self.verify_association_chain(head_scope=ev_scope)
             else:
                 self.expect_sentence_separator(name_tok)
             return
+
+        if kind == "instance":
+            _, t_entry = self.cur_scope.resolve(entry[1])
+            if t_entry and t_entry[0] == "callable-enum":
+                c_kind, c_params, c_members = t_entry[1]
+                if c_kind == "lexer":
+                    self.info.append(("lexer-enum-call", f"{name}({len(actuals)})", "OK"))
+                    self.expect_sentence_separator(name_tok)
+                    return
+                formals = c_params or []
+                if len(formals) == 0 and c_members:
+                    _, first_m = self.cur_scope.resolve(c_members[0])
+                    if first_m and first_m[0] == "proc":
+                        formals = first_m[1][0] if isinstance(first_m[1], tuple) else (first_m[1] or [])
+                if is_imperative and any(val is None for val, _ in actuals):
+                    self.err(f"#{name}: imperative call cannot omit parameters", name_tok)
+                if formals and len(actuals) > len(formals):
+                    self.err(f"{name}: {len(actuals)} actuals > {len(formals)} formals", name_tok)
+                    return
+                if is_imperative and formals and len(actuals) < len(formals):
+                    self.err(f"#{name}: imperative call requires all {len(formals)} parameters", name_tok)
+                    return
+                for idx, (value, tok) in enumerate(actuals):
+                    if value is None or idx >= len(formals):
+                        continue
+                    ftype, _, _ = formals[idx]
+                    atype = self.infer_type(value)
+                    if not self.is_compatible_type(atype, ftype):
+                        self.err(f"{name}: arg {idx + 1} type {atype} vs formal {ftype}", tok)
+                args_str = ", ".join(v if v is not None else "" for v, _ in actuals)
+                self.info.append(("call", f"{name}({args_str})", "OK"))
+                self.ast.append(ASTNode("Call", name=name, line=name_tok[3], col=name_tok[4], args=[v for v, _ in actuals]))
+                self.expect_sentence_separator(name_tok)
+                return
 
         if kind != "proc":
             self.warn(f"{name}: called but not a procedure", name_tok)
@@ -1659,6 +1924,19 @@ class ModuleParser:
         formals = entry[1][0] if isinstance(
             entry[1], tuple) else (
             entry[1] or [])
+        in_attr_block = (
+            entry[1][3]
+            if (isinstance(entry[1], tuple) and len(entry[1]) > 3)
+            else False
+        )
+        if (
+            in_attr_block
+            and receiver_bound
+            and formals
+            and isinstance(receiver_bound, str)
+            and self.is_compatible_type(receiver_bound, formals[0][0])
+        ):
+            formals = formals[1:]
 
         if is_imperative and any(val is None for val, _ in actuals):
             self.err(
@@ -1701,9 +1979,10 @@ class ModuleParser:
             )
         )
         if self.peek()[1] == "@":
-            self.verify_association_chain()
+            self.verify_association_chain(head_scope=self._get_event_scope())
         else:
             self.expect_sentence_separator(name_tok)
+
 
     def verify_block(self, cls_scope):
         """Assumes '.{' was already eaten. Validates field assignments inside Peter.{ ... }."""
@@ -1817,9 +2096,18 @@ class ModuleParser:
             if self.peek()[1] == "=>":
                 arrow_tok = self.eat("=>")
                 expr_tokens = []
-                while not self.at_end() and self.peek()[1] not in (";", "{"):
+                while not self.at_end() and self.peek()[1] != ";":
+                    if self.peek()[1] == "{" and (not expr_tokens or expr_tokens[-1][1] != "@"):
+                        break
+                    if self.peek()[1] == "{":
+                        while not self.at_end() and self.peek()[1] != "}":
+                            expr_tokens.append(self.eat())
+                        if not self.at_end() and self.peek()[1] == "}":
+                            expr_tokens.append(self.eat())
+                        continue
                     expr_tokens.append(self.eat())
                 self.verify_causal_return_expr(pname or "<proc>", arrow_tok, expr_tokens, target_scope)
+
 
         self.i = save_i
 
@@ -1967,6 +2255,9 @@ class ModuleParser:
             self.skip_balanced("{", "}")
         if self.peek()[1] == "[":
             self.skip_balanced("[", "]")
+        if self.peek()[1] == "::" and self.peek(1)[1] == "{":
+            self.eat("::")
+            self.skip_balanced("{", "}")
         if self.peek()[1] == ";":
             self.eat(";")
 
