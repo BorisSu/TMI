@@ -1,6 +1,4 @@
-﻿# Ignore everything in the root directory by default
-/* export-ignore
-
-# Un-ignore the Tparser folder so it gets included
-!Tparser/
-!README.md
+﻿DOCS/ export-ignore
+.gitattributes export-ignore
+tparser.pyproj export-ignore
+tparser.slnx export-ignore
