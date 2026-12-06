@@ -1,0 +1,6 @@
+﻿# Ignore everything in the root directory by default
+/* export-ignore
+
+# Un-ignore the Tparser folder so it gets included
+!Tparser/
+!README.md
