@@ -1,3 +1,4 @@
+using lexicals.t
 // ============================================================================
 //  Language T Specification of C++ Fundamental Types & Literals
 //  (Converted to strict Language T syntax)
