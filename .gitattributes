@@ -1,4 +1,4 @@
-﻿DOCS/* export-ignore
+/DOCS/** export-ignore
 .gitattributes export-ignore
 tparser.pyproj export-ignore
 tparser.slnx export-ignore
