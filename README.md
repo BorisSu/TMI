@@ -1,5 +1,8 @@
-Parser written in Python 
-This is initial version of the parser, which was done under Windows. Is not tested on Linux. 
+This directory contains the Parser of Language T. 
+The specification of T can be found at https://doi.org/10.5281/zenodo.24925418. 
+T is developed as the part of Theory of Meaningful Information. Its short description:(https://doi.org/10.5281/zenodo.24583375)
+
+The parser is written in Python under Windows. Is not tested on Linux. 
 
 HOW TO TEST
 
