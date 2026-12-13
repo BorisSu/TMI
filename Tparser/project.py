@@ -48,7 +48,7 @@ class Project:
 
         return file_container
 
-    def load_directory(self, root_dir, extensions=('.t', '.txt')):
+    def load_directory(self, root_dir, extensions=('.t', '.txt', '.md')):
         """Recursively discover and register all T source files in root_dir."""
         if not os.path.isdir(root_dir):
             raise FileNotFoundError(f'Project directory not found: {root_dir}')

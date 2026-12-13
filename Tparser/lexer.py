@@ -9,7 +9,7 @@ PUNCT         = r'[@:;,(){}\[\].#^$%?\\]'
 NUMBER        = r'\d+(?:\.\d+)?'
 STRING        = r'(?:"(?:\\.|[^"\\\n])*"|[“”](?:\\.|[^“”\\\n])*[“”])'
 CHAR          = r"(?:'(?:\\.|[^'\\\n])*'|[‘’](?:\\.|[^‘’\\\n])*[‘’])"
-DELIM         = r'\s+'
+DELIM         = r'[\s`]+'
 
 TOKEN_RE = re.compile(
     f'(?P<bcomm>{BLOCK_COMMENT})|(?P<lcomm>{LINE_COMMENT})|'
