@@ -1,31 +1,17 @@
-communicator Reader;
-communicator Writer;
-
-/*
-indie language example
-A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
-A container has a number called breaking strain. 1kg specifies a breaking strain.
-Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
-*/
-
-/*
-Every turn when a visible container (called the sack) is bursting:
-say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
-now every thing in the sack is in the location of the sack;
-remove the sack from play.
-*/
-
-//A paper bag is a container with breaking strain 2kg. A feather is a thing with weight 0kg. A coin is a thing. A lead pig is a thing with weight 10kg.
 
 /*
 Original:
 A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
+
 A container has a number called breaking strain. 1kg specifies a breaking strain.
+
 Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
 Every turn when a visible container (called the sack) is bursting:
 say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
+
 now every thing in the sack is in the location of the sack;
 remove the sack from play.
+
 A paper bag is a container with breaking strain 2kg. A feather is a thing with weight 0kg. A coin is a thing. A lead pig is a thing with weight 10kg.
 */
 

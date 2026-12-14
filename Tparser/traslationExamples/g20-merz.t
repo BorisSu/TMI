@@ -132,7 +132,7 @@ Summit g20_summit;
 g20_summit.{ forum = g20; location = trump_golf_resort; agenda = summit_agenda; };
 
 War ukraine_war;
-ukraine_war.{ location = ukraine; };
+ukraine_war.{ location = :place; }; // ukraine is Country, location expects place
 
 Effort.. peace_efforts;
 
@@ -186,3 +186,9 @@ trump_rejection@[ was ];
 non_member_of(volodymyr_zelenskiy, g20);
 event trump_quote := say(donald_trump, zelenskiy_attendance);
 trump_quote@[ was; quoted ];
+/*
+Blind back-translation
+Berlin (dpa). German Federal Chancellor Friedrich Merz left for Florida in order to attend the G20 summit. Around 30 heads of state and government are attending the G20 summit of major global economies at a golf resort owned by US President Donald Trump.
+Trump put exclusively economic issues (growth, innovation, energy) on the summit agenda. It is unclear to what extent efforts to end the war in Ukraine will feature in the summit talks. In a surprising evening announcement Trump said that Russian President Vladimir Putin will join the summit by video link, with Russian Foreign Minister Sergei Lavrov representing him in Miami.
+Earlier, European leaders pushed for Ukrainian President Volodymyr Zelenskiy to attend the summit, but Trump rejected it. Zelenskiy is not a member of the G20 — the US president said (quoted).
+*/

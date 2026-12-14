@@ -121,9 +121,11 @@ When translating mathematical text, prefer:
 These limits do not affect ordinary indicative text.
 
 
-## File header
+## File header and footer
 
-Every translation file must begin with the original source text in a header comment:
+Every translation file must contain:
+
+1. The original source text in a header comment:
 
 ```
 /*
@@ -132,4 +134,13 @@ Original:
 */
 ```
 
-Do not omit the original. It is required for later comparison and blind back-translation checks.
+2. The short blind back-translation in a footer comment:
+
+```
+/*
+Blind back-translation:
+<the short back-translation>
+*/
+```
+
+Do not omit either. Both are required for later comparison and verification.

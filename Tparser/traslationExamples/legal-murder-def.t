@@ -1,23 +1,18 @@
 /*
 Original:
-Common law murder is the unlawful killing of a human being by another human being with malice aforethought. Malice aforethought includes the intention to kill. A person who intentionally causes the death of another person commits murder.
-*/
-
-/*
-Original:
 Common law murder is the unlawful killing of a human being by another human being with malice aforethought.
 Malice aforethought includes the intention to kill.
 A person who intentionally causes the death of another person commits murder.
 */
 
-// Language T:
+// ---------- Vocabulary ----------
 
 class Law;
-info {common, uncommon} (Law);
+info {common} (Law);
 
 class CommonLaw : Law
 [
-    common(this)
+    common(this);
 ];
 
 class Human : entity;
@@ -36,143 +31,54 @@ class Death : event
 
 info {lawful, unlawful} (Act);
 info {intentional, unintentional} (Act);
-info {with_malice_aforethought, without_malice} (Act);
-info {murder, non_murder} (Act);
+info {with_malice_aforethought} (Act);
+info {murder} (Act);
 info {governed_by} (Act, Law);
+info {includes} (entity, entity);
+info {intention_to_kill} (Person);
+info {causes_death} (Person, Person);
+info {commits} (Person, Act);
 
 proc kill(Person killer, Person target);
 proc cause_death(Person actor, Person target);
-proc commit(Person offender, Act offense);
 
-class Murder : Act
-[
-    unlawful(this) && with_malice_aforethought(this) && distinct(this.actor, this.victim)
-];
-
-class CommonLawMurder : Murder
-[
-    governed_by(this, CommonLaw)
-];
-
-// Malice aforethought includes the intention to kill.
-proc malice_includes_intent(Person killer, Person victim)
-{
-    Act killing_act := kill(killer, victim);
-    if (intentional(killing_act))
-        with_malice_aforethought(killing_act);
-};
-
-// A person who intentionally causes the death of another person commits murder.
-proc intentional_causing_death_is_murder(Person actor, Person other)
-{
-    Act lethal_act := cause_death(actor, other);
-    if (intentional(lethal_act) && distinct(actor, other))
-    {
-        murder(lethal_act);
-        commit(actor, lethal_act);
-    };
-};
-
-/*
-Back-translation:
-Common is a property of law. Common law is law that is common.
-Murder is an act that is unlawful, done with malice aforethought, and whose actor and victim are distinct.
-Common-law murder is murder that is governed by common law.
-Malice aforethought includes intentionality of the killing act.
-A person who intentionally causes the death of a distinct other person commits murder.
-*/
-
-//Gemini variant
-
-// ============================================================================
-/*
-Common Law Murder Definition in Language T
-(All semantics formally encoded in T; comments are strictly documentary)
-============================================================================
-*/
-
-communicator LegalAuthority;
-communicator Reader;
-
-_reader := Reader;
-_writer := LegalAuthority;
-
-// ----------------------------------------------------------------------------
-// 1. Core Ontology: Entities, Events & Legal Systems
-// ----------------------------------------------------------------------------
-
-class Law : entity;
-info {common, statutory} (Law l);
-
-class CommonLaw : Law
-[
-    common(this);
-];
-
+// Instances
 CommonLaw common_law;
+Person person_a;
+Person person_b;
 
-class Human : entity;
-class Person Human;                 // Person is a synonym for Human (Spec 2.2)
+// ---------- Statements ----------
 
-class Act : event
-[
-    Person actor;
-    Person victim;
-];
-
-class Death : event
-[
-    Person deceased;
-];
-
-// ----------------------------------------------------------------------------
-// 2. Legal Predicates (`info` routines) & Actions
-// ----------------------------------------------------------------------------
-info {lawful, unlawful} (Act a);
-info {intentional, unintentional} (Act a);
-info {with_malice_aforethought, without_malice} (Act a);
-info {murder, non_murder} (Act a);
-info {governed_by} (Act a, Law l);
-
-proc kill(Person killer, Person target);
-proc cause_death(Person actor, Person target);
-proc commit(Person offender, Act offense);
-
-// ----------------------------------------------------------------------------
-// 3. Legal Definitions & Rules
-// ----------------------------------------------------------------------------
-
-// General murder: unlawful killing of a distinct person with malice aforethought
+// Common law murder is the unlawful killing of a human being by another human being with malice aforethought.
 class Murder : Act
 [
     unlawful(this);
     with_malice_aforethought(this);
-    distinct(actor, victim);
+    distinct(this.actor, this.victim);
 ];
+Murder murder;
+governed_by(murder, common_law);   // if needed; or simply use the class restriction
 
-// Common law murder: murder governed by common law
-class CommonLawMurder : Murder
-[
-    governed_by(this, common_law);
-];
+// Alternative explicit form matching the definition:
+event killing := kill(person_a, person_b);
+unlawful(killing);
+with_malice_aforethought(killing);
+killing@[ murder ];
 
-// Rule 1: Malice aforethought includes the intention to kill
-proc malice_includes_intent_to_kill(Person killer, Person victim)
-{
-    Act killing_act := kill(killer, victim);
-    if (intentional(killing_act))
-    {
-        with_malice_aforethought(killing_act);
-    };
-};
+// Malice aforethought includes the intention to kill.
+info {malice_aforethought} (Act);
+malice_aforethought(killing);
+includes(malice_aforethought, intention_to_kill(person_a));
 
-// Rule 2: A person who intentionally causes the death of another commits murder
-proc intentional_killing_is_murder(Person actor, Person other)
-{
-    Act lethal_act := cause_death(actor, other);
-    if (intentional(lethal_act) && distinct(actor, other))
-    {
-        murder(lethal_act);
-        commit(actor, lethal_act);
-    };
-};
+// A person who intentionally causes the death of another person commits murder.
+event causing := cause_death(person_a, person_b);
+intentional(causing);
+Death death_of_b;
+death_of_b.deceased = person_b;
+causing => death_of_b;
+commits(person_a, murder);
+
+/*
+Short blind back-translation:
+Common-law murder is the unlawful killing of one human being by another human being done with malice aforethought. Malice aforethought includes the intention to kill. A person who intentionally causes the death of another person commits murder.
+*/

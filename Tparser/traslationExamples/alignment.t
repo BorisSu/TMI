@@ -1,11 +1,3 @@
-communicator Reader;
-communicator Writer;
-
-/*
-Original:
-To align a model, we need some way to optimize its weights so that it does not subvert human control and act dangerously. With current techniques, we are essentially relying on observations of input-output behavior to do this, which is the source of the oversight problem. But in principle, there could be an alternative that involves carefully analyzing the weights and how they interact. I will call approaches that rely primarily on this sort of analysis "ambitious".
-*/
-
 /*
 Original:
 To align a model, we need some way to optimize its weights so that it does not subvert human control and act dangerously. With current techniques, we are essentially relying on observations of input-output behavior to do this, which is the source of the oversight problem. But in principle, there could be an alternative that involves carefully analyzing the weights and how they interact. I will call approaches that rely primarily on this sort of analysis "ambitious".

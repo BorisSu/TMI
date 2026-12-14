@@ -1,8 +1,6 @@
 
-/*
-Original:
-The temperature at which water boils depends on pressure. At standard atmospheric pressure water boils at 100 degrees Celsius. When pressure is reduced, water can boil at room temperature. This happens because the vapor pressure of the liquid equals the surrounding pressure at a lower temperature.
-*/
+// Original:
+// The temperature at which water boils depends on pressure. At standard atmospheric pressure water boils at 100 degrees Celsius. When pressure is reduced, water can boil at room temperature. This happens because the vapor pressure of the liquid equals the surrounding pressure at a lower temperature.
 
 // Language T (correct variant):
 communicator ScienceAuthority;
@@ -12,7 +10,7 @@ _reader := Reader;
 _writer := ScienceAuthority;
 
 
-class PhysicalQuantity : entity;
+class PhysicalQuantity : Entity;
 class Temperature : PhysicalQuantity
 [
     int degrees_celsius;
@@ -20,12 +18,12 @@ class Temperature : PhysicalQuantity
 
 class Pressure : PhysicalQuantity;
 
-class Liquid : entity
+class Liquid : Entity
 [
     Pressure vapor_pressure;
 ];
 
-class Environment : entity
+class Environment : Entity
 [
     Pressure surrounding_pressure;
 ];
@@ -38,6 +36,7 @@ class Boiling : event
 ];
 
 info {standard_atmospheric, reduced} (Pressure);
+info {equals} (Pressure, Pressure);
 info {depends_on} (Temperature, Pressure);
 info {lower} (Temperature, Temperature);
 info {at_temperature} (event, Temperature);
@@ -91,19 +90,8 @@ proc vapor_equilibrium(Liquid liq, Environment env)
 event equilibrium := vapor_equilibrium(water, surroundings);
 equilibrium() => room_boil();
 
-/*
-Back-translation:
-The temperature at which water boils depends on the surrounding pressure.
-At standard atmospheric pressure, water boils at a temperature of 100 degrees Celsius.
-When the surrounding pressure is reduced, water can boil at room temperature.
-This happens because the vapor pressure of the liquid equals the surrounding pressure, which occurs at a lower temperature.
-*/
-
-// Case 6: assignment syntax
-// Single field — dot form is normal
-Temperature temp_one;
-temp_one.degrees_celsius = 100;
-
-// Several fields — block form
-Temperature temp_many;
-temp_many.{ degrees_celsius = 100; };
+// Back-translation:
+// The temperature at which water boils depends on the surrounding pressure.
+// At standard atmospheric pressure, water boils at a temperature of 100 degrees Celsius.
+// When the surrounding pressure is reduced, water can boil at room temperature.
+// This happens because the vapor pressure of the liquid equals the surrounding pressure, which occurs at a lower temperature.
