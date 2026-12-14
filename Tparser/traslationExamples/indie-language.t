@@ -1,27 +1,33 @@
 communicator Reader;
 communicator Writer;
 
-//indie language example
-//A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
-//A container has a number called breaking strain. 1kg specifies a breaking strain.
-//Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
+/*
+indie language example
+A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
+A container has a number called breaking strain. 1kg specifies a breaking strain.
+Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
+*/
 
-//  Every turn when a visible container (called the sack) is bursting:
-//     say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
-//     now every thing in the sack is in the location of the sack;
- //    remove the sack from play.
+/*
+Every turn when a visible container (called the sack) is bursting:
+say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
+now every thing in the sack is in the location of the sack;
+remove the sack from play.
+*/
 
 //A paper bag is a container with breaking strain 2kg. A feather is a thing with weight 0kg. A coin is a thing. A lead pig is a thing with weight 10kg.
 
-// Original:
-// A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
-// A container has a number called breaking strain. 1kg specifies a breaking strain.
-// Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
-// Every turn when a visible container (called the sack) is bursting:
-//      say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
-//      now every thing in the sack is in the location of the sack;
-//      remove the sack from play.
-// A paper bag is a container with breaking strain 2kg. A feather is a thing with weight 0kg. A coin is a thing. A lead pig is a thing with weight 10kg.
+/*
+Original:
+A thing has a number called weight. 1kg specifies a weight. The weight of a thing is usually 1kg.
+A container has a number called breaking strain. 1kg specifies a breaking strain.
+Definition: a container is bursting if the total weight of all things in it is greater than its breaking strain.
+Every turn when a visible container (called the sack) is bursting:
+say "[The sack] bursts under the strain! [A list of things in the sack] fall[s] to the floor.";
+now every thing in the sack is in the location of the sack;
+remove the sack from play.
+A paper bag is a container with breaking strain 2kg. A feather is a thing with weight 0kg. A coin is a thing. A lead pig is a thing with weight 10kg.
+*/
 
 _reader := Reader;
 _writer := Writer;
@@ -29,8 +35,7 @@ _writer := Writer;
 // ----------------------------------------------------------------------------
 // 1. Core World Classes, Places & Units
 // ----------------------------------------------------------------------------
-class Entity;
-class Place : Entity;
+class Place : entity;
 class Floor : Place;
 
 class Weight
@@ -52,7 +57,7 @@ int::{
     proc = (int src);
 };
 
-class Thing : Entity
+class Thing : entity
 [
     Weight item_weight;
     Place location;
@@ -73,7 +78,6 @@ proc breaking_strain(Container &c, out Weight w);
 
 info {visible, hidden} (Thing target);
 info {in, outside} (Thing item, Container box);
-info {all, some, few} <typename T> (T.. subset, T.. plurality);
 
 // ----------------------------------------------------------------------------
 // 3. Default Weight Rule ("The weight of a thing is usually 1kg.")
@@ -153,15 +157,19 @@ lead_pig.{ location = ground_floor; };
 
 //Blind Back-Translation (Read Strictly from the Comment-Stripped Code)
 
-//A weight is measured in kilograms (kg). Every thing has an item weight (which defaults to 1 kg), a place location, and an active //status in play. A container is a thing that also has a breaking strain limit (a weight) and contents (zero or more things).
-//A container is bursting if the summed weight of all things in its contents exceeds its breaking strain limit.
-//On every turn, when a container (called the sack) is both visible and bursting:
+/*
+A weight is measured in kilograms (kg). Every thing has an item weight (which defaults to 1 kg), a place location, and an active //status in play. A container is a thing that also has a breaking strain limit (a weight) and contents (zero or more things).
+A container is bursting if the summed weight of all things in its contents exceeds its breaking strain limit.
+On every turn, when a container (called the sack) is both visible and bursting:
+*/
 
-//1. Announce: "The sack bursts under the strain!", list the items in the sack, and announce: "falls to the floor."
-//2. Move all items in the sack to the sack's location.
-//3. Remove the sack from play.
-//On the ground floor:
-//• paper_bag is a container with default weight 1 kg and breaking strain 2 kg.
-//• feather is a thing with weight 0 kg.
-//• coin is a thing with default weight 1 kg.
-//• lead_pig is a thing with weight 10 kg.
+/*
+1. Announce: "The sack bursts under the strain!", list the items in the sack, and announce: "falls to the floor."
+2. Move all items in the sack to the sack's location.
+3. Remove the sack from play.
+On the ground floor:
+• paper_bag is a container with default weight 1 kg and breaking strain 2 kg.
+• feather is a thing with weight 0 kg.
+• coin is a thing with default weight 1 kg.
+• lead_pig is a thing with weight 10 kg.
+*/

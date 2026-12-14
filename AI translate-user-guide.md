@@ -1,0 +1,135 @@
+# Rules for AI Translation into Language T
+
+1. **Decompose every notion and modifier separately**
+   Introduce each distinct concept and modifier (e.g., "common", "standard", "distinct", "possible") as its own class, `info` predicate, or restricted subtype. Never fuse modifiers into opaque compound names (write `CommonLaw : Law` with `common(this)`, not `class CommonLawMurder` without `Law`).
+
+2. **Comments are documentary only (Comment-Strip Standard)**
+   All semantic content must be formally encoded in Language T constructs. Never hide meanings, conditions, or modifiers inside `//` comments—the translation must remain 100% self-contained and unambiguous after all comments are stripped.
+
+3. **Declare all entities, predicates, and actions before use**
+   Every `communicator`, `_reader`, `_writer`, `class`, `info`, `proc`, `rule`, and `event` must be explicitly declared at the top of the file before its first reference so Pass 1 and Pass 2 of `tparser` resolve every symbol cleanly.
+
+4. **Never pass a class name where an instance is expected**
+   Procedures and `info` routines operate on instances, not types. Pass a declared instance (`common_law`), an unnamed instance (`:Law`), or a plurality (`Water..`), never a bare class identifier (`Law`, `Water`).
+
+5. **Match grammatical mood to the source text**
+   - **Indicative (default):** Use bare statements, class restrictions, and `info` predicates for facts, scientific laws, legal definitions, and reported speech.
+   - **Imperative:** Use `rule` blocks (executable by default) or explicit `#` prefixes (`#init(...);`) only when the source text gives commands, setup instructions, or active procedures.
+
+6. **Model modality, reported speech, and anteriority explicitly**
+   - When the source uses "can", "may", "could", or "possible", declare `info {possible, actual} ();` on `Event` and attach `@[ possible ]`—never assert hypothetical events as unconditional facts.
+   - For reported speech ("A reported that B warned..."), bind B's speech act as an `Event` and pass it to `report(A, event)`. Use `before(report_event)` to preserve past-perfect anteriority ("had warned").
+
+7. **Preserve causal and conditional dependencies without comments**
+   Express "because", "leads to", "when", and "if...then" explicitly via causal links (`cause_ev() => effect_ev();`), `due_to(...)` associations, or `if (...) { ... };` blocks so dependencies remain visible in the AST.
+
+8. **Separate intrinsic parts from external attributes, and use native pluralities (`..`)**
+   Place structural components inside `{ ... }` and external/relational properties inside `[ ... ]` or `@[ ... ]`. Use `Type..` for natural-language plurals rather than memory containers like `heap<T>`, and avoid inventing unstated numeric constants (e.g., do not invent `20`°C for "room temperature").
+
+9. **Use strictly `tparser`-verified syntax forms**
+   - Class/event attributes: `[ ... ]` (not `@[ ... ]` on class headers)
+   - Instance/event associations: `ev@[ pred1; pred2(arg) ];` or `ev @ pred1;`
+   - Instance field assignments at module scope: `instance.{ member = value; };` (not C++ `instance.member = value;`)
+   - Predicate applications: `predicate(instance);` (not invalid `instance @info predicate;`)
+   - Bind inner events before attaching `@[ ... ]` chains rather than nesting `@[ ... ]` inside call arguments (`collect_call_args` skips `[...]` inside parentheses).
+   - Terminate every statement, block, and declaration with `;`, include `@` back-references in passive voice (`patient + agent::verb(@);`), and pass all arguments on imperative (`#`) calls.
+
+10. **Keep the vocabulary minimal and consistent**
+    Reuse the same class, `info` predicate, or procedure for the same concept throughout the file. Introduce a new symbol only when the source text introduces a genuinely new distinction.
+
+11. **Verify via blind back-translation**
+    Strip all comments mentally (or literally) and translate the pure T code back into plain English without consulting the original text. Ensure every qualifier, modality, and causal link in the original is recovered without adding unstated claims.
+
+12. **Package each benchmark in a single self-contained file**
+    Include the original source text (in header comments), the complete standalone Language T encoding, and the blind back-translation (in footer comments) in one `.t` file for direct parser and round-trip inspection.
+
+## Communicators
+
+Communicators are required only in special cases (executable code, or when the type of the reader/writer must be stated explicitly).
+
+They define the type of `_reader` and `_writer`.
+
+For ordinary indicative text (definitions, narratives, scientific or legal descriptions) communicators may be omitted.
+
+Do not insert `communicator` declarations or `_reader`/`_writer` assignments unless the source text or the task requires them.
+
+## Assignment to components
+
+When a class declares components:
+
+```t
+class Temperature : PhysicalQuantity
+[
+    int degrees_celsius;
+    int degrees_kelvin;
+];
+```
+
+- One field: the dot form is normal  
+  `temp.degrees_celsius = 100;`
+
+- Several fields: use the block form  
+  `temp.{ degrees_celsius = 100; degrees_kelvin = 373; };`
+
+## Translation workflow
+
+After the user starts a session (or uploads this package):
+
+1. Ask the user to give the text to translate.
+2. Produce the Language T translation.
+3. Produce a short blind back-translation.
+   - Do not look at the original text while writing the back-translation.
+   - Keep it no longer than the original (preferably shorter or equal).
+4. Compare the back-translation with the original.
+   - If there are meaningful differences (missing information, changed quantifiers, lost notation, altered modality, etc.), refine the Language T encoding and repeat from step 3.
+   - Continue until the blind back-translation successfully recovers the essential content of the original.
+5. Only after a successful match, give the final Language T and the short back-translation to the user.
+6. Ask whether the user needs a longer, more detailed back-translation.
+
+
+## Additional encoding rules
+
+13. **Disjunction must be explicit**  
+    When the source presents alternatives ("A, or B", "equivalently A or B"), use an explicit boolean operator (`||`).  
+    Do not emit two sequential statements; sequential statements are read as conjunction.
+
+14. **Conjectures and predictions are not bare facts**  
+    A mathematical claim introduced as a conjecture, prediction, or hypothesis must be bound to a `Conjecture` (or similar) event.  
+    Do not assert the inequality or statement as an established fact.  
+    Example: wrap the bound in an event and pass it to `predict_bound(...)`.
+
+15. **Preserve formal notation**  
+    Mathematical symbols and explicit denotations (`chi'_s(G)`, `N(v)`, `Delta(G)`, etc.) are semantic, not formatting.  
+    Encode them with `info {denoted_by} (entity concept, string symbol);` so they survive comment-stripped back-translation.
+
+16. **Discourse markers of inference require explicit causal links**  
+    Words such as "therefore", "thus", "hence" must be rendered as an explicit causal connection (`source() => target();` or `due_to`).  
+    Do not leave the inference implicit.
+
+## Current parser limitations (mathematical text)
+
+The present parser does not yet fully support:
+- `func` declarations with the return type written before the name (`func square RealNumber (...)`)
+- complex `if` / `else` blocks containing declarations or multiple statements in all contexts
+- deep field chains in some type checks (`sec.used_colors.cardinality`)
+
+When translating mathematical text, prefer:
+- simple procedure declarations
+- flat statements instead of nested conditionals where possible
+- intermediate variables instead of long dot-chains
+
+These limits do not affect ordinary indicative text.
+
+
+## File header
+
+Every translation file must begin with the original source text in a header comment:
+
+```
+/*
+Original:
+<the full original text>
+*/
+```
+
+Do not omit the original. It is required for later comparison and blind back-translation checks.

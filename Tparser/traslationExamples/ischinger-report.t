@@ -10,40 +10,27 @@ communicator Writer;
 _reader := Reader;
 _writer := Writer;
 
-class Entity;
-class TechCompany : Entity;
-class Government : Entity;
-class Regulation : Entity;
-class Humanity : Entity;
-class AI : Entity;
+class TechCompany : entity;
+class Government : entity;
+class Regulation : entity;
+class Humanity : entity;
+class AI : entity;
 
-class Person : Entity
+class Person : entity
 [
     TechCompany employer;
     string role;
 ];
 
-class event
-[
-    event &start;
-    event &finish;
-    info {was, is, will} ();
-    info {before, during, after} (event other);
-    info {due_to} (Entity cause_item);
-    info {prevent} (event avoided_outcome);
-    info {possible, actual} ();
-    info {first, second} ();
-];
 
 class BackgroundTalk : event;
 class Catastrophe : event;
 class Extinction : Catastrophe [ Humanity target; ];
 
-info {all, some, few} <typename T> (T.. subset, T.. plurality);
-info {major, minor} (Entity item);
+info {major, minor} (entity item);
 info {chernobyl_like, ordinary} (Catastrophe c);
 info {joint, unilateral} (Regulation.. regs);
-info {in_control, out_of_control} (Entity affairs);
+info {in_control, out_of_control} (entity affairs);
 
 Person ischinger;
 Person representative;
@@ -57,7 +44,7 @@ representative.{ employer = employer_firm; role = "representative"; };
 BackgroundTalk talk;
 AI ai_system;
 Humanity humanity;
-Entity affairs;
+entity affairs;
 Government.. world_governments;
 Regulation.. joint_regulations;
 joint(joint_regulations);
@@ -87,14 +74,18 @@ chernobyl_catastrophe@[ second ];
 rep_warning@[ during(talk); before(ischinger_report); was ];
 ischinger_report@[ was ];
 
-// 3. "This could then lead to the world's governments deciding on joint
-//     regulations, 'so that things do not get out of control,' Ischinger said."
+/*
+3. "This could then lead to the world's governments deciding on joint
+regulations, 'so that things do not get out of control,' Ischinger said."
+*/
 event losing_control := out_of_control(affairs);
 event gov_decision := decide(world_governments, joint_regulations);
 gov_decision@[ possible; will; due_to(rep_warning); prevent(losing_control) ];
 report(ischinger, gov_decision)@[ was ];
 
-//back translation
-//Ischinger reported on a statement made by a representative of one of the major tech companies. During a background talk, the representative had warned of two possible dangers caused by the consequences of an AI system.
-//The first danger named was the extinction of humanity. The second was a "Chernobyl-like" major catastrophe.
-//According to Ischinger's report, this situation could then lead to the world's governments deciding on joint regulations. The purpose of this decision would be to prevent the loss of control over affairs ("so that things do not get out of control"), Ischinger said.
+/*
+back translation
+Ischinger reported on a statement made by a representative of one of the major tech companies. During a background talk, the representative had warned of two possible dangers caused by the consequences of an AI system.
+The first danger named was the extinction of humanity. The second was a "Chernobyl-like" major catastrophe.
+According to Ischinger's report, this situation could then lead to the world's governments deciding on joint regulations. The purpose of this decision would be to prevent the loss of control over affairs ("so that things do not get out of control"), Ischinger said.
+*/

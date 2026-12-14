@@ -57,20 +57,28 @@ lexer lit_float(sentence float_literal);
 enum NumberLexer (lexer) { lit_int, lit_float };
 namespace prepost
 {
+	// undeclared a — these must be reported as errors
 	proc inc(int &x);
 	func neg int(int x);
 
-	#inc a;          	// equivalent to #inc(a)
-	neg a;           	// equivalent to neg(a)
+	#inc a;          	//error a not declared
+	neg a;           	//error a not declared
 	//Postfix Unary Form is declared with an empty leading parameter slot
 	proc ++(, int &x);          	// postfix increment: x++
 	func ! int(, int x);        	// postfix factorial: x!
 
-	#a++;                       	// equivalent to #++(a)
+	#a++;                       	//error a not declared
 	5!;                         	// equivalent to !(5)
 	//A procedure without parameters declared inside a type usespace automatically acts as a postfix unary operator on instances of Type:
 	int::{ proc ++(); };
-	#a++;            	// equivalent to #a::++()
+	#a++;            	//error a not declared
+
+	// declared b — correct counterparts
+	int b;
+	#inc b;          	// equivalent to #inc(b)
+	neg b;           	// equivalent to neg(b)
+	#b++;                       	// equivalent to #++(b)
+	#b++;            	// equivalent to #b::++()
 }
 
 namespace sec2_20

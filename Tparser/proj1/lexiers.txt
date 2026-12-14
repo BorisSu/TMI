@@ -122,7 +122,7 @@ CODE;
 proc cause(out event);
 proc effect();
 cause() => effect();
-proc foo() => unknown_event();
+proc foo() => unknown_event(); //wrong name unknown_event not declared
 
 // 2. Passive voice (Spec 2.13)
 class Object;

@@ -140,7 +140,7 @@ class ModuleParser(VerifierMixin):
             return True
         _, entry = scope.resolve(name)
         return entry is not None and entry[0] in (
-            "class", "struct", "union", "enum", "callable-enum", "proc", "event", "lexical-rule",
+            "class", "struct", "union", "enum", "callable-enum", "event", "lexical-rule",
         )
 
     def has_postfix_op(self, type_name, op, scope):
@@ -210,6 +210,14 @@ class ModuleParser(VerifierMixin):
             kw = tok[1]
             if stop_tok and kw == stop_tok:
                 break
+
+            # Reject bare name[ ... ] (must be name@[ ... ] for use)
+            if tok[0] == "word" and self.peek(1)[1] == "[":
+                self.err(f'{kw}[ ... ] is declaration syntax; use {kw}@[ ... ] for associations', tok)
+                self.skip_to((";",))
+                if self.peek()[1] == ";":
+                    self.eat(";")
+                continue
 
             if kw in ("_reader", "_writer") and self.peek(1)[1] == ":=":
                 self.eat()
@@ -304,6 +312,10 @@ class ModuleParser(VerifierMixin):
                 if self.peek()[1] == ";":
                     self.eat(";")
             else:
+                # Imperative statements (#...) are not declarations
+                if self.peek()[1] == "#":
+                    self.i += 1
+                    continue
                 if self.peek(0)[0] == "word":
                     tname = self.peek()[1]
                     offset = 1
@@ -410,6 +422,9 @@ class ModuleParser(VerifierMixin):
         ns_name = self.eat()[1] if self.peek()[0] == "word" else "<anon_ns>"
         ns_scope = Scope(ns_name, "namespace", parent_scope)
         parent_scope.members[ns_name] = ("namespace", ns_scope)
+        # Make namespace members visible to the parent scope
+        if ns_scope not in parent_scope.visible_scopes:
+            parent_scope.visible_scopes.append(ns_scope)
         if self.peek()[1] == "{":
             self.eat("{")
             self.parse_decls(ns_scope, stop_tok="}")
@@ -484,6 +499,14 @@ class ModuleParser(VerifierMixin):
                 self.eat(".")
                 if self.peek()[0] == "word":
                     self.eat()
+
+        # Reject @[...] in class declaration header
+        if self.peek()[1] == "@":
+            self.err('@ not allowed in class declaration header (use [ ... ] for restrictions)', self.peek())
+            self.skip_to((";",))
+            if self.peek()[1] == ";":
+                self.eat(";")
+            return
 
         if self.peek()[1] == "{":
             self.eat("{")
