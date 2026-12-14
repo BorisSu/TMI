@@ -3,7 +3,6 @@ DOCS export-ignore
 /Tparser export-ignore
 Tparser export-ignore
 LanguageT.md export-ignore
-AI translate-user-guide.md export-ignore
 test.tar expor-ignore
 .gitattributes export-ignore
 tparser.pyproj export-ignore
