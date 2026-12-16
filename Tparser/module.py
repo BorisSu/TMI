@@ -161,13 +161,25 @@ class ModuleParser(VerifierMixin):
     def is_compatible_type(self, actual, formal):
         if compatible(actual, formal):
             return True
-        if actual and formal:
-            _, entry = self.cur_scope.resolve(actual)
-            if entry and isinstance(entry[1], Scope):
-                _, formal_entry = self.cur_scope.resolve(formal)
-                if formal_entry and formal_entry[1] in entry[1].visible_scopes:
+        if not actual or not formal:
+            return False
+        _, actual_entry = self.cur_scope.resolve(actual)
+        _, formal_entry = self.cur_scope.resolve(formal)
+        if not (actual_entry and formal_entry and isinstance(actual_entry[1], Scope)):
+            return False
+        # Walk the inheritance chain of the actual type
+        seen = set()
+        def inherits(scope, depth=0):
+            if scope is None or depth > 20 or id(scope) in seen:
+                return False
+            seen.add(id(scope))
+            if scope is formal_entry[1]:
+                return True
+            for base in getattr(scope, "visible_scopes", []):
+                if isinstance(base, Scope) and inherits(base, depth + 1):
                     return True
-        return False
+            return False
+        return inherits(actual_entry[1])
 
     def infer_type(self, value):
         if value is None:

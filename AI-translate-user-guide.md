@@ -144,3 +144,14 @@ Blind back-translation:
 ```
 
 Do not omit either. Both are required for later comparison and verification.
+
+## Procedure formals and inheritance
+
+17. **Declare procedure formals wide enough for the calls you will make.**  
+    If a procedure will be called with a derived class, declare the formal as the base type (or `entity`).  
+    A formal of `Entity` rejects a `FiberOpticGyroscope` argument under the current parser.
+
+18. **Do not rely on inherited fields being visible.**  
+    Fields declared on a base class are not always visible on a derived instance.  
+    Either restate the field on the derived class or avoid the assignment.  
+    Example: `Person` has `full_name`; `MathematicalPhysicist : Person` may not see it.

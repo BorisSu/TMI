@@ -7,17 +7,20 @@ class Scope:
         self.visible_scopes = []  # e.g., stdlib file scopes visible everywhere
 
     def resolve(self, name):
-        # 1. Walk lexical parent chain (proc -> class -> namespace -> file -> directory -> project)
-        s = self
-        while s:
-            if name in s.members:
+        # Walk lexical parent and inheritance, with cycle protection
+        seen = set()
+        def walk(s, depth=0):
+            if s is None or depth > 20 or id(s) in seen:
+                return (None, None)
+            seen.add(id(s))
+            if name in getattr(s, "members", {}):
                 return (s, s.members[name])
-            # Check attached visible scopes (like stdlib files) at this level
-            for vis in s.visible_scopes:
-                if name in vis.members:
-                    return (vis, vis.members[name])
-            s = s.parent
-        return (None, None)
+            for vis in getattr(s, "visible_scopes", []):
+                r = walk(vis, depth + 1)
+                if r[0] is not None:
+                    return r
+            return walk(getattr(s, "parent", None), depth + 1)
+        return walk(self)
 
     def resolve_path(self, parts):
         """Resolve a dot-separated path like ['stdlib', 'Person', 'name'] or ['Peter', 'name']."""
