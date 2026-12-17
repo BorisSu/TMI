@@ -1,8 +1,6 @@
-This directory contains the Parser of Language T, which is developed as part of the Theory of Meaningful Information (TMI). 
+This directory contains the parser of Language T, which is developed as the part of the Theory of Meaningful Information (TMI).The parter is the part of translation systrem, which translates arbitrary English texts into **T** and performs a **blind back-translation** into English to verify semantic fidelity. If any meaning is lost or altered, the cycle repeats until the texts are semantically equivalent. Tested domains include news, legal texts, biology, mathematics, and physics (250 to 3,600 characters).
 
-The current system translates arbitrary English texts into **T** and performs a **blind back-translation** into English to verify semantic fidelity. If any meaning is lost or altered, the cycle repeats until the texts are semantically equivalent. Tested domains include news, legal texts, biology, mathematics, and physics (250 to 3,600 characters).
-
-### To try the AI translation workflow:
+### To try the AI translation system:
 
 1. download `file T-system.py`.
 2. Open a chat with an AI assistant and ask it to read this file.
