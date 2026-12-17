@@ -1,22 +1,29 @@
-This directory contains the Parser of Language T.
+This directory contains the Parser of Language T, which is developed as part of the Theory of Meaningful Information (TMI). 
 
-The specification of Language T can be found at: https://doi.org/10.5281/zenodo.24925418
+The current system translates arbitrary English texts into **T** and performs a **blind back-translation** into English to verify semantic fidelity. If any meaning is lost or altered, the cycle repeats until the texts are semantically equivalent. Tested domains include news, legal texts, biology, mathematics, and physics (250 to 3,600 characters).
 
-Language T is developed as part of the Theory of Meaningful Information (TMI). A short description of TMI is available at: https://doi.org/10.5281/zenodo.24583375
+### To try the AI translation workflow:
 
-Requirements and Status:
-The parser is written in Python on Windows. It has not been tested on Linux yet.
+1. download `file T-system.py`.
+2. Open a chat with an AI assistant and ask it to read this file.
+3. Once loaded, give to AI assistant any English text to translate and inspect the resulting **T** code and blind back-translation.
 
-HOW TO TEST
+### Local Installation of the Parser
 
-1. Download the last release and unzip it.
+1. Place `T-system.py` in an empty directory and run command `python T-system.py`
+   
+2. Navigate into the extracted parser folder (`cd Tparser`).
+   The folder contains three test suites:
 
-2. Open a command prompt (cmd) and change the directory to tparser.
+   * **`proj1`:** Examples covering the complete grammar of **T**.
+   * **`projcpp`:** Specification of the C++ processor, including its grammar and basic types.
+   * **`traslationExamples`:** Verified natural-language translation benchmarks.
 
-3. Inside, there are two test subdirectories:
+4. Run the parser on any test directory e.g.,: `python main.py proj1`
 
-    proj1: Contains different examples covering the complete grammar of T.
+  ### References
 
-    projcpp: Specifies the C++ innate processor, including its grammar and basic types.
+* **Language T Specification:** https\://doi.org/10.5281/zenodo.24925418
+* **Theory of Meaningful Information (in brief):** https\://doi.org/10.5281/zenodo.24583375
+* **Theory of Meaningful Information (complete):** https\://www\.generalinformationtheory.com/
 
-4. Run the parser by passing the test directory as a parameter (e.g., python main.py test proj1).
