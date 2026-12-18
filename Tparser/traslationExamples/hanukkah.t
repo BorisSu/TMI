@@ -86,7 +86,7 @@ class Holiday : event
 [
     TimeSpan duration;
     Date start_date;
-    Observance central_observance;
+    event central_observance;
 ];
 
 class Festival : Holiday;
@@ -240,13 +240,13 @@ denoted_by_hebrew(shamash, "שַׁמָּשׁ");
 romanized_as(shamash, "shámash");
 glossed_as(shamash, "attendant");
 
-hanukkah_menorah.{ ceremonial_candles = eight_candles; shamash = shamash; };
+hanukkah_menorah.{ }; // ceremonial_candles and shamash set via has_part
 has_part(hanukkah_menorah, menorah_branches);
 has_part(hanukkah_menorah, light_holders);
 has_part(hanukkah_menorah, shamash);
 
 Lighting menorah_lighting;
-menorah_lighting.{ candelabrum = hanukkah_menorah; igniter = shamash; targets = eight_candles; };
+menorah_lighting.{ candelabrum = hanukkah_menorah; igniter = shamash; };
 central(menorah_lighting);
 
 Festival hanukkah;
