@@ -155,3 +155,23 @@ Do not omit either. Both are required for later comparison and verification.
     Fields declared on a base class are not always visible on a derived instance.  
     Either restate the field on the derived class or avoid the assignment.  
     Example: `Person` has `full_name`; `MathematicalPhysicist : Person` may not see it.
+
+## Opening sentences and coverage
+
+19. **Encode every opening proposition as an explicit discourse statement.**  
+    Topic-defining sentences ("X is an eight-day holiday beginning on...") must appear as indicative statements or events in the Discourse Translation section.  
+    Do not treat the first sentence as mere instance initialization.
+
+20. **Preserve native scripts, romanizations, and glosses.**  
+    When the source gives non-Latin scripts, romanizations, or literal glosses, encode them explicitly:  
+    `info {denoted_by_hebrew} (entity, string);`  
+    `info {romanized_as} (entity, string);`  
+    `info {glossed_as} (entity, string);`  
+    so they survive comment-stripped back-translation.
+
+21. **Sentence-by-sentence audit before output.**  
+    Count the sentences in the original and verify 1-to-1 coverage in the blind back-translation.  
+    If the opening sentence or any paragraph is missing, treat the check as failed and revise.
+
+22. **Deliver multi-paragraph translations as downloadable `.t` files.**  
+    When the source exceeds one short paragraph (or the complete encoding exceeds about 100 lines), write and deliver the self-contained `.t` file rather than pasting truncated blocks in chat.
