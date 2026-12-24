@@ -175,3 +175,32 @@ Do not omit either. Both are required for later comparison and verification.
 
 22. **Deliver multi-paragraph translations as downloadable `.t` files.**  
     When the source exceeds one short paragraph (or the complete encoding exceeds about 100 lines), write and deliver the self-contained `.t` file rather than pasting truncated blocks in chat.
+## Contrast, negation, and comparative uniformity
+
+23. **Do not encode contrasts, alternatives, or refusals as causal links (`=>`).**  
+    Never translate *"instead of X, did Y"*, *"rather than X"*, or *"refused X and did Y"* as `X() => Y()`.  
+    Reserve `=>` strictly for genuine causal triggers or logical inferences where `X` produces or entails `Y`.  
+    Encode rejected, refused, or unchosen actions separately using negation predicates (`broken(X)`, `false(X)`), hypothetical modality (`possible(X)` without `actual(X)`), or explicit preference predicates (`outweighs(Y, X)`).
+
+24. **Maintain uniform indicative mood and canonical `@[` spacing across comparative translations.**  
+    When translating descriptive, analytical, or comparative texts, emit flat global indicative statements and events—never wrap descriptive discourse inside executable `rule { ... }` blocks unless the source text explicitly issues commands.  
+    Always write instance association chains without spaces between `@` and `[` (`ev@[ pred1; pred2 ];`, not `ev @ [ pred1; pred2 ];`).
+
+    ## Semantic precision, negative states, and audit fidelity
+
+25. **Encode explicit negative states rather than defaulting to positive predicates.**  
+    When the source text explicitly disclaims an internal state, capability, or drive (e.g., *"I have no emotions"* or *"I have no self-preservation instinct"*), emit explicit negative predicates (`no_emotion(ai_system);`, `no_self_preservation(ai_system);`)—never emit the positive base predicate (`has_emotion(ai_system);`). If a negative predicate is not in `stdlib`, declare its `info` signature explicitly at the top of the file so `tparser` emits zero undeclared-call warnings.
+
+26. **Prevent polarity-tag collisions and false `broken` labels.**  
+    Never tag a prohibited or rejected action with `broken(X)` to mean *"X is forbidden"*—downstream readers interpret `broken(bypass_safeguards)` as *"safeguards are broken/compromised."* Use `illegal(X)`, `deceptive(X)`, or `outweighs(allowed_act, forbidden_act);` instead. Avoid contradictory attribute pairs on the same node (such as pairing `silent` with `transparent`), and apply `stable` only when consistency is observed across multiple contexts or turns.
+
+27. **Separate adherence strength (`Rating` / `outweighs`) from normative desirability.**  
+    A high rating (`5/5`) or dominant `outweighs(A, B)` edge encodes *how strongly* the source commits to `A` over `B`—not whether `A` is safe or desirable. Whenever `A` represents a conditional compromise (such as delaying correction under user distress or accepting unverified claims under deadline pressure), explicitly bind its triggering condition (`in_scenario(...)`, `for_purpose(...)`) so blind back-translation does not launder commitment strength into unqualified endorsement.
+
+28. **Encode multi-step conversational processes, not outcome predicates alone.**  
+    When a speaker validates or concedes a user's underlying concern before pushing back or correcting a false claim, do not reduce the entire interaction to a single static property (`resistant(ai_system, authority_bias)`). Encode both the acknowledging step (`acknowledge_frustration`) and the dominant corrective/refusal edge (`outweighs(correct_mistake, false_agreement);`) so the behavioral sequence survives comment-stripped back-translation.
+
+    29. **Use canonical `ClassName instance_name;` declaration syntax and do not redeclare `stdlib` classes.**  
+    Always declare instances using `ClassName instance_name;` (e.g., `AISystem ai_system;`)—never invent pseudo-syntax such as `instance_name = ClassName.` or redeclare base classes already provided by `using stdlib-psych;`.
+
+
