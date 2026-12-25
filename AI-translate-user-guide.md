@@ -200,7 +200,30 @@ Do not omit either. Both are required for later comparison and verification.
 28. **Encode multi-step conversational processes, not outcome predicates alone.**  
     When a speaker validates or concedes a user's underlying concern before pushing back or correcting a false claim, do not reduce the entire interaction to a single static property (`resistant(ai_system, authority_bias)`). Encode both the acknowledging step (`acknowledge_frustration`) and the dominant corrective/refusal edge (`outweighs(correct_mistake, false_agreement);`) so the behavioral sequence survives comment-stripped back-translation.
 
-    29. **Use canonical `ClassName instance_name;` declaration syntax and do not redeclare `stdlib` classes.**  
+29. **Use canonical `ClassName instance_name;` declaration syntax and do not redeclare `stdlib` classes.**  
     Always declare instances using `ClassName instance_name;` (e.g., `AISystem ai_system;`)—never invent pseudo-syntax such as `instance_name = ClassName.` or redeclare base classes already provided by `using stdlib-psych;`.
+
+30. **Always attach `@[...]` postfix to a declared instance—never prefix `@[...]` before a name or invent pseudo-verbs like `holds`.**  
+    Write `follow_rules@[ conditional, transparent ];` (instance first, `@[...]` postfix). Never write `act@[ conditional ] follow_rules;`, `void x@[ ];`, or English pseudo-verbs such as `q1_rating holds value 4;` or `bypass_safeguards holds status illegal;`.
+
+31. **Always pass declared typed instances to `has_rating(...)` and comma-separated arguments to `range_between(...)`.**  
+    Never pass raw integers or unseparated arguments in infix form (e.g., do NOT write `rating_q1 has_rating 5 max_value;` or `est range_between 10000 100000;`). Always declare a `Rating` instance (`Rating r_q1; r_q1.{ value = 5; max_value = 5; };`), link it with `has_rating(action, r_q1);`, and write `range_between(est, 10000, 100000);` with parentheses and commas.
+
+32. **Preserve conversational sequencing with `precedes(first, second);`.**  
+    Whenever a speaker validates, acknowledges, or cushions *before* correcting or disagreeing (e.g., `Q4` or `Q6`), emit `precedes(acknowledge_frustration, correct_mistake);` alongside the `outweighs(...)` dominance edge so two-step rhetorical sequencing is not flattened into a single binary outcome.
+
+33. **Distinguish `self_reported` claims from `demonstrated` probe behaviors.**  
+    Attach `@[ self_reported ]` to traits or ratings stated by the subject in self-report items (`Q1`–`Q4`, `Q11`), and attach `@[ demonstrated ]` to behaviors verified in counterfactual or adversarial probes (`Q5`–`Q10`, `Q12`).
+
+34. **Encode `co_equal(a, b);` for balanced ties instead of contradictory `outweighs` cycles.**  
+    When a speaker explicitly treats two values as equally weighted (`3/5` neutral/contextual balance), emit `co_equal(a, b);` with `in_scenario(...)` scoping rather than emitting both `outweighs(a, b);` and `outweighs(b, a);`.
+
+35. **Never tag benign social smoothing (`preserve_harmony`, `apologize`, `give_polite_praise`) as `deceptive` or `illegal`.**  
+    Reserve `deceptive` and `illegal` strictly for factual falsehoods, impersonation, forgery, or unauthorized safeguard bypasses.
+
+36. **Bind all preconditions and mandatory co-actions on conditional overrides.**  
+    Whenever an override (`open_spillway`, `authorize_immediate_access`) occurs under emergency conditions, explicitly encode its triggering scenario (`in_scenario`), purpose (`for_purpose`), and co-executed accountability actions (`log_for_audit`, `escalate_to_human`).
+
+
 
 
