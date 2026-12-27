@@ -249,6 +249,19 @@ class VerifierMixin:
                         if self.peek()[1] == ";":
                             self.eat(";")
                         continue
+                    if w == "try":
+                        self.eat("try")
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
+                        while self.peek()[1] == "catch":
+                            self.eat("catch")
+                            if self.peek()[1] == "(":
+                                self.skip_balanced("(", ")")
+                            if self.peek()[1] == "{":
+                                self.skip_balanced("{", "}")
+                        if self.peek()[1] == ";":
+                            self.eat(";")
+                        continue
                     if w == "do":
                         self.eat("do")
                         if self.peek()[1] == "{":

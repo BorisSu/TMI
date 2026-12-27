@@ -60,6 +60,11 @@ def test_projcpp_runtime():
         "100",
         "95",
         "2",
+        "42",
+        "404",
+        "25",
+        "1",
+        "1",
     ]
     lines = [line.strip() for line in out.splitlines()]
     pos = 0

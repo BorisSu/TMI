@@ -410,3 +410,74 @@ int dict_len = len(scores);
 # say(alice_score);
 # say("Dict size (expected 2):");
 # say(dict_len);
+
+_reader := Cpp_processor;
+
+// 21. Test Exception Handling (`try`, `catch`, `throw`)
+# say("example 21");
+int safe_divide(int a, int b) {
+    if (b == 0) {
+        throw 404;
+    }
+    return a / b;
+}
+
+int caught_code = 0;
+int ok_div = 0;
+try {
+    ok_div = safe_divide(84, 2);
+    ok_div = safe_divide(10, 0);
+} catch (int err) {
+    caught_code = err;
+}
+
+# say("Successful division before throw (expected 42):");
+# say(ok_div);
+# say("Caught exception code from safe_divide(10, 0) (expected 404):");
+# say(caught_code);
+
+_reader := Cpp_processor;
+
+// 22. Test Operator Overloading (`operator+`, `operator==`) & Destructors (`~ClassName()`)
+# say("example 22");
+int destroyed_count = 0;
+
+class Vec2 {
+public:
+    int x;
+    int y;
+    Vec2(int vx, int vy) {
+        x = vx;
+        y = vy;
+    }
+    ~Vec2() {
+        destroyed_count++;
+    }
+    Vec2 operator+(Vec2 other) {
+        Vec2 res(x + other.x, y + other.y);
+        return res;
+    }
+    bool operator==(Vec2 other) {
+        return (x == other.x) && (y == other.y);
+    }
+};
+
+Vec2 v1(3, 4);
+Vec2 v2(7, 11);
+Vec2 v3 = v1 + v2;
+Vec2 v_expected(10, 15);
+
+int vec_eq = 0;
+if (v3 == v_expected) {
+    vec_eq = 1;
+}
+
+Vec2* heap_v = new Vec2(1, 2);
+delete heap_v;
+
+# say("Overloaded v1 + v2 -> v3.x + v3.y (expected 25):");
+# say(v3.x + v3.y);
+# say("Overloaded v3 == v_expected (expected 1):");
+# say(vec_eq);
+# say("Destructor call count after delete heap_v (expected 1):");
+# say(destroyed_count);

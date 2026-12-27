@@ -77,6 +77,10 @@ class BreakSignal(Exception):
 class ContinueSignal(Exception):
     pass
 
+class ThrowSignal(Exception):
+    def __init__(self, value: Any = None):
+        self.value = value
+
 
 class TokenCursor:
     def __init__(self, tokens: List[tuple], source_text: str = ""):
@@ -1036,6 +1040,55 @@ class TMIRunner:
                 cur.eat(";")
             raise ContinueSignal()
 
+        if w == "throw":
+            cur.eat("throw")
+            expr_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            val = self._unwrap_scalar(self._eval_expr(expr_toks, env)) if expr_toks else None
+            self._op(f"throw {val!r}")
+            raise ThrowSignal(val)
+
+        if w == "try":
+            cur.eat("try")
+            try_toks = cur.collect_balanced("{", "}")
+            catches = []
+            while cur.peek()[1] == "catch":
+                cur.eat("catch")
+                c_params = cur.collect_balanced("(", ")") if cur.peek()[1] == "(" else []
+                c_body = cur.collect_balanced("{", "}")
+                catches.append((c_params, c_body))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            try:
+                self._exec_block(try_toks, env, scope)
+            except ThrowSignal as exc:
+                handled = False
+                for c_params, c_body in catches:
+                    words = [t[1] for t in c_params if t[0] == "word"]
+                    is_catch_all = any(t[1] == "..." for t in c_params) or not words
+                    if is_catch_all:
+                        self._exec_block(c_body, env, scope)
+                        handled = True
+                        break
+                    ctype, cname = words[0], words[-1]
+                    val = exc.value
+                    type_ok = (
+                        (ctype == "int" and isinstance(val, int) and not isinstance(val, bool))
+                        or (ctype == "float" and isinstance(val, (int, float)))
+                        or (ctype == "string" and isinstance(val, str))
+                        or (ctype == "bool" and isinstance(val, bool))
+                        or (isinstance(val, TInstance) and val.type_name == ctype)
+                    )
+                    if type_ok:
+                        env[cname] = val if isinstance(val, TInstance) else self._alloc_storage(ctype, cname, val)
+                        self._exec_block(c_body, env, scope)
+                        handled = True
+                        break
+                if not handled:
+                    raise
+            return
+
         if w == "return":
             cur.eat("return")
             expr_toks = cur.collect_until((";",))
@@ -1116,6 +1169,19 @@ class TMIRunner:
 
         if self.reader == "Cpp_processor":
             clean_s = raw_stmt.strip()
+            m_del = re.match(r"^delete(?:\s*\[\s*\])?\s+([A-Za-z_]\w*)\s*;$", clean_s)
+            if m_del:
+                vname = m_del.group(1)
+                addr = self._unwrap_scalar(env.get(vname)) or 0
+                inst = self.heap_allocs.get(addr)
+                if isinstance(inst, TInstance) and inst.type_name in self.cpp_classes:
+                    dtor_toks = self.cpp_classes[inst.type_name].get("dtor")
+                    if dtor_toks:
+                        self._invoke_cpp_callable(f"~{inst.type_name}", [], dtor_toks, [], env, this_inst=inst)
+                self.heap_allocs.pop(addr, None)
+                if isinstance(env.get(vname), TInstance):
+                    env[vname].set("val", 0)
+                return True
             m_using = re.match(r"^using\s+([A-Za-z0-9_.-]+)\s*;$", clean_s)
             if m_using:
                 mod_name = m_using.group(1).split(".")[-1]
@@ -1133,10 +1199,11 @@ class TMIRunner:
             m_cls = re.match(r"^(class|struct)\s+([A-Za-z_]\w*)(?:\s*:\s*(?:public|private|protected)?\s*([A-Za-z_]\w*))?\s*\{(.*)\}\s*;$", clean_s, re.DOTALL)
             if m_cls:
                 cname, base_name, body_txt = m_cls.group(2), m_cls.group(3), m_cls.group(4)
-                fields, methods, ctor = [], {}, None
+                fields, methods, ctor, dtor = [], {}, None, None
                 if base_name and base_name in self.cpp_classes:
                     fields.extend(self.cpp_classes[base_name]["fields"])
                     methods.update(self.cpp_classes[base_name]["methods"])
+                    dtor = self.cpp_classes[base_name].get("dtor")
                 bcur = TokenCursor(lex(body_txt))
                 while not bcur.at_end():
                     if bcur.peek()[1] in ("public", "private", "protected") and bcur.peek(1)[1] == ":":
@@ -1147,6 +1214,20 @@ class TMIRunner:
                         btoks = bcur.collect_balanced("{", "}")
                         if bcur.peek()[1] == ";": bcur.eat(";")
                         ctor = (self._parse_cpp_params(ptoks), btoks); continue
+                    if bcur.peek()[1] == "~" and bcur.peek(1)[1] == cname and bcur.peek(2)[1] == "(":
+                        bcur.eat("~"); bcur.eat(cname)
+                        bcur.collect_balanced("(", ")")
+                        btoks = bcur.collect_balanced("{", "}")
+                        if bcur.peek()[1] == ";": bcur.eat(";")
+                        dtor = btoks; continue
+                    if bcur.peek()[0] == "word" and bcur.peek(1)[1] == "operator":
+                        rtype = bcur.eat()[1]
+                        bcur.eat("operator")
+                        op_sym = bcur.eat()[1]
+                        ptoks = bcur.collect_balanced("(", ")")
+                        btoks = bcur.collect_balanced("{", "}")
+                        if bcur.peek()[1] == ";": bcur.eat(";")
+                        methods[f"operator{op_sym}"] = (rtype, self._parse_cpp_params(ptoks), btoks); continue
                     if bcur.peek()[0] == "word" and bcur.peek(1)[0] == "word" and bcur.peek(2)[1] == "(":
                         rtype, mname = bcur.eat()[1], bcur.eat()[1]
                         ptoks = bcur.collect_balanced("(", ")")
@@ -1165,7 +1246,7 @@ class TMIRunner:
                         if bcur.peek()[1] == ";": bcur.eat(";")
                         continue
                     bcur.eat()
-                self.cpp_classes[cname] = {"fields": fields, "methods": methods, "ctor": ctor}
+                self.cpp_classes[cname] = {"fields": fields, "methods": methods, "ctor": ctor, "dtor": dtor}
                 self.cpp_structs[cname] = fields
                 return True
 
@@ -1284,6 +1365,11 @@ class TMIRunner:
             vname = cur.eat()[1]
             if cur.peek()[1] == ";": cur.eat(";")
             addr = self._unwrap_scalar(env.get(vname)) or 0
+            inst = self.heap_allocs.get(addr)
+            if isinstance(inst, TInstance) and inst.type_name in self.cpp_classes:
+                dtor_toks = self.cpp_classes[inst.type_name].get("dtor")
+                if dtor_toks:
+                    self._invoke_cpp_callable(f"~{inst.type_name}", [], dtor_toks, [], env, this_inst=inst)
             self.heap_allocs.pop(addr, None)
             if isinstance(env.get(vname), TInstance):
                 env[vname].set("val", 0)
@@ -1296,7 +1382,7 @@ class TMIRunner:
                 cur.eat(";")
             self._builtin_execute_asm(" ".join(t[1] for t in asm_toks))
             return True
-        if w in ("if", "while", "do", "for", "switch", "return", "break", "continue"):
+        if w in ("if", "while", "do", "for", "switch", "try", "throw", "return", "break", "continue"):
             saved_reader = self.reader
             self.reader = None
             try:
@@ -1686,7 +1772,7 @@ class TMIRunner:
             if isinstance(target, TRef):
                 target.write(val)
             elif isinstance(target, TInstance) and "val" in target.fields:
-                target.set("val", val)
+                target.set("val", self._unwrap_scalar(val))
                 self._sync_to_memory(target)
             else:
                 env[names[0]] = val
@@ -1768,8 +1854,14 @@ class TMIRunner:
             elif t[1] in (")", "]", "}"):
                 depth -= 1
             elif depth == 0 and t[1] in cmp_ops and idx > 0:
-                lhs = self._unwrap_scalar(self._eval_expr(tokens[:idx], env))
-                rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
+                raw_l = self._deref(self._eval_expr(tokens[:idx], env))
+                raw_r = self._deref(self._eval_expr(tokens[idx + 1:], env))
+                if isinstance(raw_l, TInstance) and raw_l.type_name in self.cpp_classes:
+                    mdef = self.cpp_classes[raw_l.type_name]["methods"].get(f"operator{t[1]}")
+                    if mdef:
+                        return bool(self._invoke_cpp_callable(f"operator{t[1]}", mdef[1], mdef[2], [tokens[idx + 1:]], env, this_inst=raw_l))
+                lhs = self._unwrap_scalar(raw_l)
+                rhs = self._unwrap_scalar(raw_r)
                 if lhs is None or rhs is None:
                     return False
                 return cmp_ops[t[1]](lhs, rhs)
@@ -1783,8 +1875,14 @@ class TMIRunner:
             elif t[1] in ("(", "[", "{"):
                 depth -= 1
             elif depth == 0 and t[1] in add_ops:
-                lhs = self._unwrap_scalar(self._eval_expr(tokens[:idx], env))
-                rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
+                raw_l = self._deref(self._eval_expr(tokens[:idx], env))
+                raw_r = self._deref(self._eval_expr(tokens[idx + 1:], env))
+                if isinstance(raw_l, TInstance) and raw_l.type_name in self.cpp_classes:
+                    mdef = self.cpp_classes[raw_l.type_name]["methods"].get(f"operator{t[1]}")
+                    if mdef:
+                        return self._invoke_cpp_callable(f"operator{t[1]}", mdef[1], mdef[2], [tokens[idx + 1:]], env, this_inst=raw_l)
+                lhs = self._unwrap_scalar(raw_l)
+                rhs = self._unwrap_scalar(raw_r)
                 if t[1] == "+" and (isinstance(lhs, str) or isinstance(rhs, str)):
                     if lhs is None or rhs is None:
                         return None
@@ -2072,6 +2170,10 @@ class TMIRunner:
                 val = self._unwrap_scalar(self._eval_expr(def_toks, env))
             else:
                 val = 0
+            if ptype in self.cpp_classes:
+                arg_obj = self._deref(self._eval_expr(arg_groups[idx], env)) if idx < len(arg_groups) else None
+                local_env[pname] = arg_obj
+                continue
             if ptype == "func_ptr":
                 fn_target = val if isinstance(val, str) else ""
                 if idx < len(arg_groups):
@@ -2088,7 +2190,10 @@ class TMIRunner:
             else:
                 self._exec_block(body_obj, local_env, self.project.scope)
         except ReturnSignal as ret:
-            return self._unwrap_scalar(ret.value)
+            rval = self._deref(ret.value)
+            if isinstance(rval, TInstance) and rval.type_name in self.cpp_classes:
+                return rval
+            return self._unwrap_scalar(rval)
         return None
 
     def _eval_arg(self, arg_toks: List[tuple], env: Dict[str, Any], as_ref: bool = False) -> Any:
