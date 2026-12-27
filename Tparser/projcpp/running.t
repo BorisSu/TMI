@@ -191,3 +191,222 @@ delete heap_c;
 # say(dyn_sum);
 # say("Dynamic new object method result (expected 40):");
 # say(heap_c_val);
+
+_reader := Cpp_processor;
+
+// 13. Test Function Pointers & Higher-Order Callbacks
+# say("example 13");
+int add_nums(int a, int b) { return a + b; }
+int mul_nums(int a, int b) { return a * b; }
+
+int apply_op(int x, int y, int (*cb)(int, int)) {
+    return cb(x, y);
+}
+
+int (*op)(int, int) = add_nums;
+int r1 = op(6, 7);
+op = &mul_nums;
+int r2 = (*op)(6, 7);
+int r3 = apply_op(4, 9, mul_nums);
+
+# say("Function pointer direct call 6+7 (expected 13):");
+# say(r1);
+# say("Function pointer deref call 6*7 (expected 42):");
+# say(r2);
+# say("Callback apply_op(4, 9, mul_nums) (expected 36):");
+# say(r3);
+
+_reader := Cpp_processor;
+
+// 14. Dynamic Array Bubble Sort with Function Pointer Comparator & Reference Swap
+# say("example 14");
+void swap_ints(int& x, int& y) {
+    int tmp = x;
+    x = y;
+    y = tmp;
+}
+
+int cmp_asc(int a, int b) {
+    if (a > b) { return 1; }
+    return 0;
+}
+
+int cmp_desc(int a, int b) {
+    if (a < b) { return 1; }
+    return 0;
+}
+
+int* nums = new int[4];
+nums[0] = 40;
+nums[1] = 10;
+nums[2] = 30;
+nums[3] = 20;
+
+int (*cmp)(int, int) = cmp_asc;
+for (int pass = 0; pass < 3; pass++) {
+    for (int idx = 0; idx < 3 - pass; idx++) {
+        int left_v = nums[idx];
+        int right_v = nums[idx + 1];
+        if (cmp(left_v, right_v) == 1) {
+            nums[idx] = right_v;
+            nums[idx + 1] = left_v;
+        }
+    }
+}
+int sorted_first = nums[0];
+int sorted_last = nums[3];
+delete[] nums;
+
+# say("Sorted ascending first (expected 10):");
+# say(sorted_first);
+# say("Sorted ascending last (expected 40):");
+# say(sorted_last);
+
+// 15. Recursive Binary Search + String Report Formatting
+# say("example 15");
+int binary_search(int* data, int low, int high, int target) {
+    if (low > high) { return -1; }
+    int mid = (low + high) / 2;
+    int val = data[mid];
+    if (val == target) { return mid; }
+    if (val > target) {
+        return binary_search(data, low, mid - 1, target);
+    }
+    return binary_search(data, mid + 1, high, target);
+}
+
+int* sorted_arr = new int[5];
+sorted_arr[0] = 5;
+sorted_arr[1] = 12;
+sorted_arr[2] = 23;
+sorted_arr[3] = 38;
+sorted_arr[4] = 50;
+
+int found_idx = binary_search(sorted_arr, 0, 4, 38);
+delete[] sorted_arr;
+
+string label = "Status: FOUND_OK";
+string code = substr(label, 8, 5);
+string report = code + " at index";
+
+# say("Recursive binary search index for 38 (expected 3):");
+# say(found_idx);
+# say("Formatted search report (expected FOUND at index):");
+# say(report);
+
+// 16. OOP Class Inheritance + Heap Allocation (`new` / `->` / `delete`)
+# say("example 16");
+class Account {
+public:
+    int balance;
+    Account(int initial) { balance = initial; }
+    void deposit(int amount) { balance += amount; }
+    void withdraw(int amount) { balance -= amount; }
+    int get_balance() { return balance; }
+};
+
+class SavingsAccount : Account {
+public:
+    int bonus;
+    SavingsAccount(int initial, int b) {
+        balance = initial;
+        bonus = b;
+    }
+    void apply_bonus() {
+        balance += bonus;
+    }
+};
+
+SavingsAccount* acc_ptr = new SavingsAccount(100, 15);
+acc_ptr->deposit(50);
+acc_ptr->apply_bonus();
+acc_ptr->withdraw(25);
+int final_bal = acc_ptr->get_balance();
+delete acc_ptr;
+
+# say("Heap SavingsAccount balance (expected 140):");
+# say(final_bal);
+
+_reader := Cpp_processor;
+
+// 17. Test Runtime File Scope & `using` Module Execution
+# say("example 17");
+using math_lib;
+
+int mod_call_res = add_offset(25);
+int mod_field_val = math_lib.base_offset;
+
+# say("Imported function add_offset(25) (expected 125):");
+# say(mod_call_res);
+# say("File-qualified variable math_lib.base_offset (expected 100):");
+# say(mod_field_val);
+
+_reader := Cpp_processor;
+
+// 18. Test `switch / case / default` (with fall-through) & `do ... while`
+# say("example 18");
+int code_in = 2;
+int sw_out = 0;
+switch (code_in) {
+    case 1:
+        sw_out = 10;
+        break;
+    case 2:
+        sw_out += 20;
+    case 3:
+        sw_out += 5;
+        break;
+    default:
+        sw_out = -1;
+}
+
+int dw_count = 0;
+do {
+    dw_count++;
+} while (dw_count < 4);
+
+# say("Switch with fall-through 20+5 (expected 25):");
+# say(sw_out);
+# say("Do-while count (expected 4):");
+# say(dw_count);
+
+_reader := Cpp_processor;
+
+// 19. Test File I/O (`file_write`, `file_append`, `file_read`, `file_exists`, `file_delete`)
+# say("example 19");
+string tmp_file = "_tparser_io_test.txt";
+file_write(tmp_file, "Line 1: TMI");
+file_append(tmp_file, " | Line 2: C++");
+
+string loaded_txt = file_read(tmp_file);
+int loaded_len = len(loaded_txt);
+file_delete(tmp_file);
+
+# say("Read back from file (expected Line 1: TMI | Line 2: C++):");
+# say(loaded_txt);
+# say("Loaded file length (expected 25):");
+# say(loaded_len);
+
+_reader := Cpp_processor;
+
+// 20. Test Dynamic Collections (`list`, `dict`, `append`, `for (x in items)`)
+# say("example 20");
+list items = [10, 20, 30];
+append(items, 40);
+int list_total = 0;
+for (int x in items) {
+    list_total += x;
+}
+
+dict scores = dict();
+scores["alice"] = 95;
+scores["bob"] = 88;
+int alice_score = scores["alice"];
+int dict_len = len(scores);
+
+# say("Dynamic list for-in sum 10+20+30+40 (expected 100):");
+# say(list_total);
+# say("Dict lookup scores['alice'] (expected 95):");
+# say(alice_score);
+# say("Dict size (expected 2):");
+# say(dict_len);

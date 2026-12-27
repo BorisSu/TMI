@@ -10,6 +10,7 @@ Supports:
 """
 
 import operator
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -154,6 +155,8 @@ class TMIRunner:
         self.cpp_structs: Dict[str, List[Tuple[str, str]]] = {}
         self.cpp_classes: Dict[str, Dict[str, Any]] = {}
         self.heap_allocs: Dict[int, TInstance] = {}
+        self.executed_files: Set[str] = set()
+        self.file_envs: Dict[str, TInstance] = {}
         self.lexer_bodies: Dict[str, CallableDef] = {}
         self.causal_links: Dict[str, List[str]] = {}
         self.memory = bytearray(0x10000)
@@ -177,7 +180,7 @@ class TMIRunner:
     def _unwrap_scalar(self, val: Any) -> Any:
         val = self._deref(val)
         if isinstance(val, TInstance):
-            if val.type_name in ("int", "char", "float", "bool", "string") and "val" in val.fields:
+            if val.type_name in ("int", "char", "float", "bool", "string", "func_ptr") and "val" in val.fields:
                 return val.fields["val"]
             user_keys = [k for k in val.fields if k not in ("_name", "contents", "addr", "size")]
             if len(user_keys) == 1:
@@ -253,13 +256,25 @@ class TMIRunner:
             "remove_from_play": self._builtin_remove_from_play,
             "sum_weights": self._builtin_sum_weights,
             "breaking_strain": self._builtin_breaking_strain,
-            "len": lambda s: len(str(self._unwrap_scalar(s) or "")),
+            "len": lambda s: len(self._unwrap_scalar(s)) if isinstance(self._unwrap_scalar(s), (list, dict, str)) else len(str(self._unwrap_scalar(s) or "")),
             "strlen": lambda s: len(str(self._unwrap_scalar(s) or "")),
             "substr": lambda s, start, length=None: (
                 str(self._unwrap_scalar(s) or "")[int(self._unwrap_scalar(start)):]
                 if length is None
                 else str(self._unwrap_scalar(s) or "")[int(self._unwrap_scalar(start)):int(self._unwrap_scalar(start)) + int(self._unwrap_scalar(length))]
             ),
+            "input": lambda prompt="": input(str(self._unwrap_scalar(prompt) or "")),
+            "file_write": self._builtin_file_write,
+            "file_append": self._builtin_file_append,
+            "file_read": self._builtin_file_read,
+            "file_exists": lambda path: os.path.exists(str(self._unwrap_scalar(path) or "")),
+            "file_delete": self._builtin_file_delete,
+            "list": lambda *items: [self._unwrap_scalar(x) for x in items],
+            "dict": lambda: {},
+            "append": lambda lst, item: (self._deref(lst).append(self._unwrap_scalar(item)) if isinstance(self._deref(lst), list) else None),
+            "pop": lambda lst, idx=-1: (self._deref(lst).pop(int(self._unwrap_scalar(idx))) if isinstance(self._deref(lst), list) else None),
+            "keys": lambda d: (list(self._deref(d).keys()) if isinstance(self._deref(d), dict) else []),
+            "has_key": lambda d, k: (self._unwrap_scalar(k) in self._deref(d) if isinstance(self._deref(d), dict) else False),
             "execute_asm": self._builtin_execute_asm,
             "Asm_processor::execute_asm": self._builtin_execute_asm,
             "fire_event": self.trigger_event,
@@ -270,6 +285,30 @@ class TMIRunner:
         text = str(self._unwrap_scalar(msg))
         self.stdout.append(text)
         print(text, flush=True)
+
+    def _builtin_file_write(self, path: Any, content: Any) -> int:
+        p = str(self._unwrap_scalar(path) or "")
+        txt = str(self._unwrap_scalar(content) or "")
+        with open(p, "w", encoding="utf-8") as f:
+            return f.write(txt)
+
+    def _builtin_file_append(self, path: Any, content: Any) -> int:
+        p = str(self._unwrap_scalar(path) or "")
+        txt = str(self._unwrap_scalar(content) or "")
+        with open(p, "a", encoding="utf-8") as f:
+            return f.write(txt)
+
+    def _builtin_file_read(self, path: Any) -> str:
+        p = str(self._unwrap_scalar(path) or "")
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read()
+
+    def _builtin_file_delete(self, path: Any) -> bool:
+        p = str(self._unwrap_scalar(path) or "")
+        if os.path.exists(p):
+            os.remove(p)
+            return True
+        return False
 
     def _builtin_printf(self, fmt: str, *args):
         clean_args = tuple(self._unwrap_scalar(a) for a in args)
@@ -378,7 +417,7 @@ class TMIRunner:
             self._index_file(fc)
 
         for fc in self.files:
-            if fc.name.startswith("stdlib"):
+            if fc.name.startswith("stdlib") or fc.name in self.executed_files:
                 continue
             self._execute_top_level(fc)
 
@@ -581,7 +620,23 @@ class TMIRunner:
         return params
 
     # --- Pass 4: Top-Level Execution ---
+    def _execute_file_module(self, mod_name: str):
+        target_fc = next((f for f in self.files if f.name == mod_name), None)
+        if not target_fc:
+            return
+        if mod_name not in self.executed_files:
+            saved_reader, saved_writer = self.reader, self.writer
+            before_keys = set(self.globals.keys())
+            self._execute_top_level(target_fc)
+            new_fields = {k: v for k, v in self.globals.items() if k not in before_keys}
+            self.file_envs[mod_name] = TInstance(type_name="file_module", fields=new_fields)
+            self.reader, self.writer = saved_reader, saved_writer
+        if mod_name in self.file_envs:
+            self.globals[mod_name] = self.file_envs[mod_name]
+
     def _execute_top_level(self, fc):
+        self.executed_files.add(fc.name)
+        before_keys = set(self.globals.keys())
         self._op(f"=== FILE: {fc.name} ===")
         if any(fc.name.startswith(p) for p in ("run", "test")) or fc.name not in ("fundtype", "lexicals"):
             fname = f"{fc.name}.t" if not fc.name.endswith(".t") else fc.name
@@ -596,6 +651,20 @@ class TMIRunner:
             w = tok[1]
 
             if self.reader == "Cpp_processor" and w in ("struct", "class") and self._try_dispatch_reader_lexer(cur, self.globals, fc.scope):
+                continue
+
+            if w == "using" and cur.peek(1)[0] == "word":
+                cur.eat("using")
+                mod_parts = [cur.eat()[1]]
+                while cur.peek()[1] == "-" and cur.peek(1)[0] == "word":
+                    cur.eat("-")
+                    mod_parts[-1] += "-" + cur.eat()[1]
+                while cur.peek()[1] == "." and cur.peek(1)[0] == "word":
+                    cur.eat(".")
+                    mod_parts.append(cur.eat()[1])
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                self._execute_file_module(mod_parts[-1])
                 continue
 
             if w in ("class", "struct", "union", "enum", "proc", "func", "rule", "info", "lexer", "communicator", "using", "typedef", "sentence", "lexunion", "extern"):
@@ -724,6 +793,9 @@ class TMIRunner:
                 cur.eat(";")
             if skipped:
                 self._op(f"skip_indicative: {' '.join(t[1] for t in skipped[:8])}")
+        new_fields = {k: v for k, v in self.globals.items() if k not in before_keys}
+        self.file_envs[fc.name] = TInstance(type_name="file_module", fields=new_fields)
+        self.globals[fc.name] = self.file_envs[fc.name]
 
     def _looks_like_causal(self, cur: TokenCursor) -> bool:
         k = 2
@@ -841,6 +913,61 @@ class TMIRunner:
                 self._exec_block(else_toks, env, scope)
             return
 
+        if w == "do":
+            cur.eat("do")
+            body_toks = cur.collect_balanced("{", "}")
+            cur.eat("while")
+            cond_toks = cur.collect_balanced("(", ")")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            while True:
+                try:
+                    self._exec_block(body_toks, env, scope)
+                except ContinueSignal:
+                    pass
+                except BreakSignal:
+                    break
+                if not self._eval_expr(cond_toks, env):
+                    break
+            return
+
+        if w == "switch":
+            cur.eat("switch")
+            expr_toks = cur.collect_balanced("(", ")")
+            body_toks = cur.collect_balanced("{", "}")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            sw_val = self._unwrap_scalar(self._eval_expr(expr_toks, env))
+            scur = TokenCursor(body_toks)
+            entries = []
+            while not scur.at_end():
+                if scur.peek()[1] == "case":
+                    scur.eat("case")
+                    c_toks = scur.collect_until((":",))
+                    if scur.peek()[1] == ":":
+                        scur.eat(":")
+                    c_val = self._unwrap_scalar(self._eval_expr(c_toks, env))
+                    entries.append(("case", c_val, []))
+                elif scur.peek()[1] == "default":
+                    scur.eat("default")
+                    if scur.peek()[1] == ":":
+                        scur.eat(":")
+                    entries.append(("default", None, []))
+                else:
+                    tok = scur.eat()
+                    if entries:
+                        entries[-1][2].append(tok)
+            start_idx = next((i for i, e in enumerate(entries) if e[0] == "case" and e[1] == sw_val), None)
+            if start_idx is None:
+                start_idx = next((i for i, e in enumerate(entries) if e[0] == "default"), None)
+            if start_idx is not None:
+                try:
+                    for _, _, blk in entries[start_idx:]:
+                        self._exec_block(blk, env, scope)
+                except BreakSignal:
+                    pass
+            return
+
         if w == "while":
             cur.eat("while")
             cond_toks = cur.collect_balanced("(", ")")
@@ -863,6 +990,19 @@ class TMIRunner:
             body_toks = cur.collect_balanced("{", "}")
             if cur.peek()[1] == ";":
                 cur.eat(";")
+            in_idx = next((i for i, t in enumerate(header) if t[1] == "in"), -1)
+            if in_idx > 0 and not any(t[1] == ";" for t in header):
+                var_name = [t[1] for t in header[:in_idx] if t[0] == "word"][-1]
+                iterable = self._unwrap_scalar(self._eval_expr(header[in_idx + 1:], env)) or []
+                for item in iterable:
+                    env[var_name] = item
+                    try:
+                        self._exec_block(body_toks, env, scope)
+                    except ContinueSignal:
+                        continue
+                    except BreakSignal:
+                        break
+                return
             hcur = TokenCursor(header)
             init_toks = hcur.collect_until((";",))
             if hcur.peek()[1] == ";":
@@ -976,6 +1116,20 @@ class TMIRunner:
 
         if self.reader == "Cpp_processor":
             clean_s = raw_stmt.strip()
+            m_using = re.match(r"^using\s+([A-Za-z0-9_.-]+)\s*;$", clean_s)
+            if m_using:
+                mod_name = m_using.group(1).split(".")[-1]
+                self._execute_file_module(mod_name)
+                return True
+            m_fptr = re.match(
+                r"^(int|char|float|bool|string|void)\s*\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\([^)]*\)(?:\s*=\s*&?\s*([A-Za-z_]\w*))?\s*;$",
+                raw_stmt.strip(),
+            )
+            if m_fptr:
+                pname, target_fn = m_fptr.group(2), m_fptr.group(3) or ""
+                env[pname] = TInstance(type_name="func_ptr", fields={"_name": pname, "val": target_fn})
+                self._op(f"  alloc_func_ptr {pname} -> {target_fn!r}")
+                return True
             m_cls = re.match(r"^(class|struct)\s+([A-Za-z_]\w*)(?:\s*:\s*(?:public|private|protected)?\s*([A-Za-z_]\w*))?\s*\{(.*)\}\s*;$", clean_s, re.DOTALL)
             if m_cls:
                 cname, base_name, body_txt = m_cls.group(2), m_cls.group(3), m_cls.group(4)
@@ -1073,7 +1227,7 @@ class TMIRunner:
         # 3. Direct C++ innate fallback when `Cpp_processor` is active
         if self.reader == "Cpp_processor":
             m_fn = re.match(
-                r"^(int|char|float|bool|string|void)\s*\*?\s*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(\{.*\})\s*;?$",
+                r"^(int|char|float|bool|string|void)\s*\*?\s*([A-Za-z_]\w*)\s*\((.*?)\)\s*(\{.*\})\s*;?$",
                 raw_stmt.strip(),
                 re.DOTALL,
             )
@@ -1093,7 +1247,7 @@ class TMIRunner:
     def _exec_cpp_innate_fallback(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
         tok = cur.peek()
         w = tok[1]
-        if (w in ("int", "char", "float", "bool", "string") or w in self.cpp_classes) and (
+        if (w in ("int", "char", "float", "bool", "string", "list", "dict") or w in self.cpp_classes) and (
             cur.peek(1)[0] == "word" or (cur.peek(1)[1] == "*" and cur.peek(2)[0] == "word")
         ):
             vtype = cur.eat()[1]
@@ -1113,10 +1267,15 @@ class TMIRunner:
             if cur.peek()[1] == "=":
                 cur.eat("=")
                 expr_toks = cur.collect_until((";",))
-                init_val = self._eval_expr(expr_toks, env)
+                init_val = self._unwrap_scalar(self._eval_expr(expr_toks, env))
             if cur.peek()[1] == ";":
                 cur.eat(";")
-            env[vname] = self._alloc_storage(vtype, vname, init_val)
+            if vtype == "list":
+                env[vname] = init_val if isinstance(init_val, list) else []
+            elif vtype == "dict":
+                env[vname] = init_val if isinstance(init_val, dict) else {}
+            else:
+                env[vname] = self._alloc_storage(vtype, vname, init_val)
             return True
         if w == "delete":
             cur.eat("delete")
@@ -1137,7 +1296,7 @@ class TMIRunner:
                 cur.eat(";")
             self._builtin_execute_asm(" ".join(t[1] for t in asm_toks))
             return True
-        if w in ("if", "while", "for", "return", "break", "continue"):
+        if w in ("if", "while", "do", "for", "switch", "return", "break", "continue"):
             saved_reader = self.reader
             self.reader = None
             try:
@@ -1188,13 +1347,16 @@ class TMIRunner:
                         return True
                     if len(lhs_toks) >= 4 and lhs_toks[1][1] == "[" and lhs_toks[-1][1] == "]":
                         arr = env.get(w)
+                        if isinstance(arr, (list, dict)):
+                            self._assign_lhs(lhs_toks, val, env)
+                            return True
                         if isinstance(arr, TInstance) and arr.type_name == "int" and arr.fields.get("val") in self.heap_allocs:
                             arr = self.heap_allocs[arr.fields["val"]]
                         index = int(self._unwrap_scalar(self._eval_expr(lhs_toks[2:-1], env)))
                         if isinstance(arr, TInstance) and "elem_size" in arr.fields:
                             esz = arr.fields["elem_size"]
                             offset = arr.fields["addr"] + index * esz
-                            self.memory[offset:offset + esz] = int(val).to_bytes(esz, "little", signed=True)
+                            self.memory[offset:offset + esz] = int(self._unwrap_scalar(val)).to_bytes(esz, "little", signed=True)
                             self._op(f"  cpp_arr_assign {w}[{index}] = {val}")
                             return True
                         if isinstance(arr, TInstance) and arr.type_name == "string":
@@ -1504,11 +1666,18 @@ class TMIRunner:
             arr = env.get(lhs_toks[0][1])
             if isinstance(arr, TInstance) and arr.type_name == "int" and arr.fields.get("val") in self.heap_allocs:
                 arr = self.heap_allocs[arr.fields["val"]]
-            index = int(self._unwrap_scalar(self._eval_expr(lhs_toks[2:-1], env)))
+            raw_i = self._unwrap_scalar(self._eval_expr(lhs_toks[2:-1], env))
+            index = int(raw_i) if isinstance(raw_i, (int, float)) else raw_i
+            if isinstance(arr, list):
+                arr[index] = self._unwrap_scalar(val)
+                return
+            if isinstance(arr, dict):
+                arr[index] = self._unwrap_scalar(val)
+                return
             if isinstance(arr, TInstance) and "elem_size" in arr.fields:
                 esz = arr.fields["elem_size"]
                 offset = arr.fields["addr"] + index * esz
-                self.memory[offset:offset + esz] = int(val).to_bytes(esz, "little", signed=True)
+                self.memory[offset:offset + esz] = int(self._unwrap_scalar(val)).to_bytes(esz, "little", signed=True)
                 self._op(f"  arr_assign {lhs_toks[0][1]}[{index}] = {val}")
             return
         names = [t[1] for t in lhs_toks if t[0] == "word"]
@@ -1537,6 +1706,16 @@ class TMIRunner:
     def _eval_expr(self, tokens: List[tuple], env: Dict[str, Any]) -> Any:
         if not tokens:
             return None
+
+        if tokens[0][1] == "[" and tokens[-1][1] == "]":
+            depth, wrapped = 0, True
+            for idx, t in enumerate(tokens):
+                if t[1] == "[": depth += 1
+                elif t[1] == "]": depth -= 1
+                if depth == 0 and idx < len(tokens) - 1:
+                    wrapped = False; break
+            if wrapped:
+                return [self._unwrap_scalar(self._eval_expr(g, env)) for g in self._split_args(tokens[1:-1]) if g]
 
         if tokens[0][1] == "{" and tokens[-1][1] == "}":
             depth = 0
@@ -1627,7 +1806,10 @@ class TMIRunner:
                 rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
                 if not isinstance(lhs, (int, float)) or not isinstance(rhs, (int, float)):
                     return None
-                return mul_ops[t[1]](lhs, rhs)
+                res = mul_ops[t[1]](lhs, rhs)
+                if t[1] == "/" and isinstance(lhs, int) and isinstance(rhs, int):
+                    return int(res)
+                return res
 
         if len(tokens) >= 5 and tokens[0][0] == "word" and tokens[1][1] == "::" and tokens[2][0] == "word" and tokens[3][1] == "(" and tokens[-1][1] == ")":
             full_name = f"{tokens[0][1]}::{tokens[2][1]}"
@@ -1643,8 +1825,26 @@ class TMIRunner:
                     agrps = self._split_args(tokens[4:-1])
                     return self._invoke_cpp_callable(mname, mdef[1], mdef[2], agrps, env, this_inst=inst)
 
+        if (
+            len(tokens) >= 6
+            and tokens[0][1] == "("
+            and tokens[1][1] == "*"
+            and tokens[2][0] == "word"
+            and tokens[3][1] == ")"
+            and tokens[4][1] == "("
+            and tokens[-1][1] == ")"
+        ):
+            ptr_inst = self._deref(env.get(tokens[2][1]))
+            target_fn = ptr_inst.fields.get("val") if isinstance(ptr_inst, TInstance) else ptr_inst
+            if isinstance(target_fn, str) and target_fn:
+                return self._invoke_callable(target_fn, self._split_args(tokens[5:-1]), env)
+
         if tokens[0][0] == "word" and len(tokens) >= 3 and tokens[1][1] == "(" and tokens[-1][1] == ")":
             fname = tokens[0][1]
+            if fname in env:
+                ptr_val = self._unwrap_scalar(env.get(fname))
+                if isinstance(ptr_val, str) and ptr_val:
+                    fname = ptr_val
             arg_groups = self._split_args(tokens[2:-1])
             return self._invoke_callable(fname, arg_groups, env)
 
@@ -1691,7 +1891,7 @@ class TMIRunner:
         if tokens[0][1] == "&" and len(tokens) >= 2 and tokens[1][0] == "word":
             inst = env.get(tokens[1][1])
             if not isinstance(inst, TInstance):
-                return 0
+                return tokens[1][1] if tokens[1][1] in self.cpp_funcs else 0
             base = inst.fields.get("addr", 0)
             if len(tokens) >= 5 and tokens[2][1] == "[" and tokens[-1][1] == "]" and "elem_size" in inst.fields:
                 idx = int(self._unwrap_scalar(self._eval_expr(tokens[3:-1], env)))
@@ -1719,7 +1919,16 @@ class TMIRunner:
                 return sval[raw_idx] if 0 <= raw_idx < len(sval) else ""
             if isinstance(arr, str) and isinstance(raw_idx, int):
                 return arr[raw_idx] if 0 <= raw_idx < len(arr) else ""
+            if isinstance(arr, list) and isinstance(raw_idx, int):
+                return arr[raw_idx] if -len(arr) <= raw_idx < len(arr) else None
+            if isinstance(arr, dict):
+                return arr.get(raw_idx)
             return None
+
+        if tokens[0][1] == "-" and len(tokens) >= 2:
+            sub_v = self._unwrap_scalar(self._eval_expr(tokens[1:], env))
+            if isinstance(sub_v, (int, float)):
+                return -sub_v
 
         t0 = tokens[0]
         if t0[0] == "number":
@@ -1744,7 +1953,7 @@ class TMIRunner:
                 for cdef in self.callables.values():
                     if w0 in cdef.enum_values:
                         return w0
-                cur_val = None
+                cur_val = w0 if w0 in self.cpp_funcs else None
             idx = 1
             while idx + 1 < len(tokens) and tokens[idx][1] == ".":
                 attr = tokens[idx + 1][1]
@@ -1813,6 +2022,25 @@ class TMIRunner:
 
     def _parse_cpp_params(self, ptoks):
         out = []
+        raw_p = " ".join(t[1] for t in ptoks)
+        if "(*" in raw_p or "( *" in raw_p:
+            # Split top-level commas while keeping `(*cb)(int, int)` intact
+            parts, cur_p, depth = [], [], 0
+            for ch in raw_p:
+                if ch == "(": depth += 1
+                elif ch == ")": depth -= 1
+                if ch == "," and depth == 0:
+                    parts.append("".join(cur_p).strip()); cur_p = []
+                else:
+                    cur_p.append(ch)
+            if cur_p: parts.append("".join(cur_p).strip())
+            for p in parts:
+                m_fp = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", p)
+                if m_fp:
+                    out.append(("func_ptr", m_fp.group(1), False, None))
+                else:
+                    out.extend(self._parse_cpp_params(lex(p)))
+            return out
         for grp in self._split_args(ptoks):
             if not grp: continue
             is_ref = any(t[1] == "&" for t in grp)
@@ -1844,7 +2072,16 @@ class TMIRunner:
                 val = self._unwrap_scalar(self._eval_expr(def_toks, env))
             else:
                 val = 0
-            local_env[pname] = self._alloc_storage(ptype, pname, val)
+            if ptype == "func_ptr":
+                fn_target = val if isinstance(val, str) else ""
+                if idx < len(arg_groups):
+                    awords = [t[1] for t in arg_groups[idx] if t[0] == "word"]
+                    if awords:
+                        av = self._deref(env.get(awords[-1]))
+                        fn_target = av.fields.get("val") if isinstance(av, TInstance) and av.type_name == "func_ptr" else awords[-1]
+                local_env[pname] = TInstance(type_name="func_ptr", fields={"_name": pname, "val": fn_target})
+            else:
+                local_env[pname] = self._alloc_storage(ptype, pname, val)
         try:
             if isinstance(body_obj, ParseNode):
                 self._execute_innate_node("block", body_obj, local_env, self.project.scope)

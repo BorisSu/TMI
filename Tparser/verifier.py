@@ -224,6 +224,18 @@ class VerifierMixin:
                     self.eat(";")
                 continue
 
+            if self.active_reader == "Cpp_processor" and w == "using":
+                self.eat("using")
+                if self.peek()[0] == "word":
+                    path = self.read_dot_path()
+                    s, entry = self.cur_scope.resolve_path(path)
+                    if s and entry[0] in ("file", "namespace", "communicator"):
+                        if entry[1] not in self.cur_scope.visible_scopes:
+                            self.cur_scope.visible_scopes.append(entry[1])
+                if self.peek()[1] == ";":
+                    self.eat(";")
+                continue
+
             if self.active_reader == "Cpp_processor" and w not in ("#", "^", "}"):
                 comm_scope = self.file.project.communicators.get("Cpp_processor")
                 has_cpp_lexers = isinstance(comm_scope, Scope) and any(
@@ -237,7 +249,18 @@ class VerifierMixin:
                         if self.peek()[1] == ";":
                             self.eat(";")
                         continue
-                    if w in ("if", "while", "for"):
+                    if w == "do":
+                        self.eat("do")
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
+                        if self.peek()[1] == "while":
+                            self.eat("while")
+                            if self.peek()[1] == "(":
+                                self.skip_balanced("(", ")")
+                        if self.peek()[1] == ";":
+                            self.eat(";")
+                        continue
+                    if w in ("if", "while", "for", "switch"):
                         self.eat()
                         if self.peek()[1] == "(":
                             self.skip_balanced("(", ")")
