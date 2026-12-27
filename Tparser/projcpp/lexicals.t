@@ -64,6 +64,7 @@ lexunion literal
     float_literal;
     int_literal;
     char_literal;
+    string_literal;
 };
 
 // ----------------------------------------------------------------------------
@@ -74,6 +75,7 @@ lexunion base_type_specifier
     "char";
     "int";
     "float";
+    "string";
     "void";
 };
 
