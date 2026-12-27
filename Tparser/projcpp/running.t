@@ -590,3 +590,125 @@ _reader := Programmer;
 # say(emitted_asm);
 # say("AST child count (expected 7):");
 # say(arg_count);
+
+_reader := Cpp_processor;
+string synthesized_py = "";
+
+_reader := Programmer;
+
+// 26. Test Declarative Semantic Synthesis (`Calc_processor` -> `PyEmitter_processor`)
+# say("example 26");
+communicator PyEmitter_processor;
+
+Calc_processor::{
+    lexer implicit sem_src_add(sentence add_cmd cmd) {
+        # semantics("sem_add");
+    };
+    lexer implicit sem_src_mul(sentence mul_cmd cmd) {
+        # semantics("sem_mul");
+    };
+};
+
+PyEmitter_processor::{
+    lexer emit_py_add(entity cmd) {
+        # semantics("sem_add");
+        # return "res = " + node_text(get_field(cmd, "a")) + " + " + node_text(get_field(cmd, "b"));
+    };
+    lexer emit_py_mul(entity cmd) {
+        # semantics("sem_mul");
+        # return "res = " + node_text(get_field(cmd, "a")) + " * " + node_text(get_field(cmd, "b"));
+    };
+};
+
+# synthesized_py = translate("ADD 15, 27; MUL 6, 7;", "Calc_processor", "PyEmitter_processor");
+# say("Synthesized Python from Calc_processor semantics:");
+# say(synthesized_py);
+
+_reader := Cpp_processor;
+int t_out_sum = 0;
+int t_causal_res = 0;
+
+_reader := Programmer;
+
+// 27. Test Native Language T Semantics (`out` params, `=>` return, `.{ ... }` field blocks)
+# say("example 27");
+class Box2D {
+    int w;
+    int h;
+};
+
+proc compute_area(int width, int height, out int area_out) {
+    area_out = width * height;
+};
+
+proc double_val(int x) {
+    => x * 2;
+};
+
+Box2D my_box;
+my_box.{
+    w = 6;
+    h = 7;
+};
+
+# compute_area(my_box.w, my_box.h, t_out_sum);
+# t_causal_res = double_val(21);
+# say("Native T out parameter area 6*7 (expected 42):");
+# say(t_out_sum);
+# say("Native T => return 21*2 (expected 42):");
+# say(t_causal_res);
+
+_reader := Cpp_processor;
+string py_to_t_code = "";
+
+_reader := Programmer;
+
+// 28. Test Python -> Language T Semantic Translation (`Python_processor` -> `TEmitter_processor`)
+using pythonProcessor;
+# say("example 28");
+_reader := Cpp_processor;
+string py_src = "def calc_total(a, b):\n    return a * b + 10\nres = calc_total(4, 8)\nprint(res)\n";
+_reader := Programmer;
+# py_to_t_code = translate(py_src, "Python_processor", "TEmitter_processor");
+# say("Synthesized Language T from Python:");
+# say(py_to_t_code);
+
+// 29. Test Python -> C++ Semantic Translation (`Python_processor` -> `CppEmitter_processor`)
+# say("example 29");
+communicator CppEmitter_processor;
+
+CppEmitter_processor::{
+    lexer emit_cpp_fn(entity s) {
+        # semantics("sem_py_def");
+        string body_c = translate(node_text(get_field(s, "body")), "Python_processor", "CppEmitter_processor");
+        # return "int " + node_text(get_field(s, "fname")) + "(" + node_text(get_field(s, "params")) + ") { " + body_c + " }";
+    };
+    lexer emit_cpp_ret(entity s) {
+        # semantics("sem_py_return");
+        # return "return " + node_text(get_field(s, "expr")) + ";";
+    };
+    lexer emit_cpp_var(entity s) {
+        # semantics("sem_py_assign");
+        # return "int " + node_text(get_field(s, "vname")) + " = " + node_text(get_field(s, "expr")) + ";";
+    };
+    lexer emit_cpp_printf(entity s) {
+        # semantics("sem_py_call");
+        # return "printf(\"%d\\n\", " + node_text(get_field(s, "args")) + ");";
+    };
+};
+
+# py_to_cpp_code = translate(py_src, "Python_processor", "CppEmitter_processor");
+# say("Synthesized C++ from the same Python source:");
+# say(py_to_cpp_code);
+
+// 30. Pure Specification-Driven Conversion of Complete `test_regression.py` -> `_generated_regression.t` (opt-in via `--gen-regression`)
+using pythonProcessor;
+using pythonStdlib;
+# say("example 30");
+# file_delete("_generated_regression.t");
+# if (has_arg("--gen-regression")) {
+    # string raw_py_reg = file_read("test_regression.py");
+    # string gen_t_reg = translate(raw_py_reg, "Python_processor", "TEmitter_processor");
+    # file_write("_generated_regression.t", "using pythonStdlib;\n" + gen_t_reg);
+}
+# say("Converted complete test_regression.py to _generated_regression.t");

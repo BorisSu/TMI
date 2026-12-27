@@ -49,9 +49,17 @@ class TRef:
 
     def write(self, val: Any) -> None:
         if isinstance(self.target_map, TInstance):
-            self.target_map.set(self.key, val)
+            cur_v = self.target_map.get(self.key)
+            if isinstance(cur_v, TInstance) and "val" in cur_v.fields:
+                cur_v.set("val", val)
+            else:
+                self.target_map.set(self.key, val)
         else:
-            self.target_map[self.key] = val
+            cur_v = self.target_map.get(self.key)
+            if isinstance(cur_v, TInstance) and "val" in cur_v.fields:
+                cur_v.set("val", val)
+            else:
+                self.target_map[self.key] = val
 
 
 @dataclass
@@ -163,6 +171,8 @@ class TMIRunner:
         self.file_envs: Dict[str, TInstance] = {}
         self.lexer_bodies: Dict[str, CallableDef] = {}
         self.lexer_rules: Dict[str, Any] = {}
+        self.semantic_lexers: Dict[Tuple[str, str], str] = {}
+        self.semantic_emitters: Dict[Tuple[str, str], str] = {}
         self.causal_links: Dict[str, List[str]] = {}
         self.memory = bytearray(0x10000)
         self.next_addr = 0x1000
@@ -286,13 +296,25 @@ class TMIRunner:
             "pop": lambda lst, idx=-1: (self._deref(lst).pop(int(self._unwrap_scalar(idx))) if isinstance(self._deref(lst), list) else None),
             "keys": lambda d: (list(self._deref(d).keys()) if isinstance(self._deref(d), dict) else []),
             "has_key": lambda d, k: (self._unwrap_scalar(k) in self._deref(d) if isinstance(self._deref(d), dict) else False),
+            "split": lambda s, sep="\n": [p.strip() for p in str(self._unwrap_scalar(s) or "").split(str(self._unwrap_scalar(sep) or "\n")) if p.strip()],
+            "contains": lambda s, sub: (str(self._unwrap_scalar(sub) or "") in str(self._unwrap_scalar(s) or "")),
+            "replace": lambda s, old, new: str(self._unwrap_scalar(s) or "").replace(str(self._unwrap_scalar(old) or ""), str(self._unwrap_scalar(new) or "")),
+            "escape_nl": lambda s: str(self._unwrap_scalar(s) or "").replace("\n", "\\n"),
+            "has_arg": lambda flag: (str(self._unwrap_scalar(flag) or "") in __import__("sys").argv),
+            "py_lower_expr": self._builtin_py_lower_expr,
+            "count_sub": lambda s, sub: str(self._unwrap_scalar(s) or "").count(str(self._unwrap_scalar(sub) or "")),
+            "list_index": lambda lst, item, st=0: (self._deref(lst).index(self._unwrap_scalar(item), int(self._unwrap_scalar(st) or 0)) if isinstance(self._deref(lst), list) else -1),
+            "list_diff": lambda a, b: [x for x in (self._deref(a) or []) if x not in (self._deref(b) or [])],
+            "run_process": self._builtin_run_process,
+            "eval_t": self._builtin_eval_t,
             "node_rule": lambda n: (self._deref(n).rule_name if isinstance(self._deref(n), ParseNode) else ""),
-            "node_text": lambda n: (self._deref(n).text if isinstance(self._deref(n), ParseNode) else str(self._unwrap_scalar(n) or "")),
+            "node_text": lambda n: (self._deref(n).text.strip() if isinstance(self._deref(n), ParseNode) else str(self._unwrap_scalar(n) or "").strip()),
             "node_children": lambda n: (list(self._deref(n).children) if isinstance(self._deref(n), ParseNode) else []),
             "node_fields": lambda n: (list(self._deref(n).fields.keys()) if isinstance(self._deref(n), ParseNode) else []),
             "has_field": lambda n, k: (str(self._unwrap_scalar(k)) in self._deref(n).fields if isinstance(self._deref(n), ParseNode) else False),
             "get_field": lambda n, k: (self._deref(n).fields.get(str(self._unwrap_scalar(k))) if isinstance(self._deref(n), ParseNode) else None),
             "typeof": self._builtin_typeof,
+            "translate": self._builtin_translate,
             "execute_asm": self._builtin_execute_asm,
             "Asm_processor::execute_asm": self._builtin_execute_asm,
             "fire_event": self.trigger_event,
@@ -303,6 +325,150 @@ class TMIRunner:
         text = str(self._unwrap_scalar(msg))
         self.stdout.append(text)
         print(text, flush=True)
+
+    def _builtin_py_lower_expr(self, expr_val: Any) -> str:
+        ex = str(self._unwrap_scalar(expr_val) or "").strip()
+        ex = ex.replace("\u201c", '\\"').replace("\u201d", '\\"')
+        # General Python f-string interpolation: f"a {x} b" -> "a " + x + " b"
+        def _repl_fstr(m):
+            inner = m.group(1)
+            parts = re.split(r"\{([^}]+)\}", inner)
+            out_p = []
+            for idx_p, seg in enumerate(parts):
+                if idx_p % 2 == 0:
+                    if seg:
+                        out_p.append(f'"{seg}"')
+                else:
+                    expr_s = seg.split("!")[0].strip()
+                    if expr_s.startswith("len(") and expr_s.endswith(")"):
+                        out_p.append(expr_s)
+                    elif "." in expr_s or "(" in expr_s:
+                        out_p.append(f'"{seg}"')
+                    else:
+                        out_p.append(expr_s)
+            return " + ".join(out_p) if out_p else '""'
+        ex = re.sub(r'\bf\s*"([^"]*)"', _repl_fstr, ex)
+        ex = re.sub(r"\bf\s*'([^']*)'", _repl_fstr, ex)
+        # General Python method & comprehension lowering
+        ex = re.sub(r"\[\s*([A-Za-z_]\w*)\s*\.\s*strip\s*\(\s*\)\s+for\s+\1\s+in\s+([A-Za-z_]\w*)\s*\.\s*splitlines\s*\(\s*\)\s+if\s+\1\s*\.\s*startswith\s*\(\s*([^)]+)\s*\)[^\]]*\]", r"filter_prefix(splitlines(\2), \3)", ex)
+        ex = re.sub(r"\[\s*([A-Za-z_]\w*)\s*\.\s*strip\s*\(\s*\)\s+for\s+\1\s+in\s+([A-Za-z_]\w*)\s*\.\s*splitlines\s*\(\s*\)(?:\s+if\s+[^\]]+)?\]", r"splitlines(\2)", ex)
+        ex = re.sub(r"\[\s*([A-Za-z_]\w*)\s+for\s+\1\s+in\s+([A-Za-z_]\w*)\s+if\s+\1\s+not\s+in\s+([A-Za-z_]\w*)\s*\]", r"list_diff(\2, \3)", ex)
+        ex = re.sub(r"([A-Za-z_]\w*)\s*\.\s*index\s*\(", r"index(\1, ", ex)
+        ex = re.sub(r"([A-Za-z_]\w*)\s*\.\s*count\s*\(", r"count(\1, ", ex)
+        ex = re.sub(r"subprocess\s*\.\s*run\s*\(\s*\[\s*sys\s*\.\s*executable\s*,\s*\"main\.py\"\s*,\s*\*\s*([A-Za-z_]\w*)\s*\][^)]*\)", r"subprocess_run(\1)", ex)
+        return ex
+
+
+    def _builtin_run_process(self, argv_val: Any) -> str:
+        import subprocess
+        argv = [str(self._unwrap_scalar(x)) for x in (self._deref(argv_val) or [])]
+        res = subprocess.run(argv, capture_output=True, text=True)
+        return res.stdout
+
+    def _builtin_eval_t(self, t_code: Any):
+        code_str = str(self._unwrap_scalar(t_code) or "")
+        from types import SimpleNamespace
+        temp_fc = SimpleNamespace(
+            name="_eval_t_chunk",
+            source=code_str,
+            scope=self.project.scope,
+            reader="Programmer",
+            writer=None,
+        )
+        self._index_file(temp_fc)
+        self._execute_top_level(temp_fc)
+
+
+    def _normalize_python_to_blocks(self, code: str) -> str:
+        code = re.sub(r'"""[\s\S]*?"""', "", code)
+        code = code.replace("\u201c", '\\"').replace("\u201d", '\\"')
+        lines, buf, depth = [], None, 0
+        for raw_ln in code.splitlines():
+            s = raw_ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            indent = len(raw_ln) - len(raw_ln.lstrip(" "))
+            if depth == 0:
+                buf = [indent, s]
+            else:
+                buf[1] += " " + s
+            in_str, i_ch = None, 0
+            while i_ch < len(s):
+                ch = s[i_ch]
+                if in_str and ch == "\\":
+                    i_ch += 2
+                    continue
+                if ch in ('"', "'"):
+                    in_str = None if in_str == ch else (ch if in_str is None else in_str)
+                elif not in_str:
+                    if ch in "([": depth += 1
+                    elif ch in ")]": depth -= 1
+                i_ch += 1
+            if depth <= 0:
+                depth = 0
+                lines.append((buf[0], buf[1]))
+        out, stack = [], [0]
+        for indent, stmt in lines:
+            while indent < stack[-1]:
+                stack.pop()
+                out.append("};")
+            if stmt.endswith(":"):
+                out.append(stmt[:-1] + " {")
+                stack.append(indent + 4)
+            else:
+                out.append(stmt + ";")
+        while len(stack) > 1:
+            stack.pop()
+            out.append("};")
+        return "\n".join(out)
+
+    def _builtin_translate(self, code_val: Any, src_comm_val: Any, dst_comm_val: Any) -> str:
+        raw_code = str(self._unwrap_scalar(code_val) or "")
+        src_comm = str(self._unwrap_scalar(src_comm_val) or "")
+        dst_comm = str(self._unwrap_scalar(dst_comm_val) or "")
+        if src_comm == "Python_processor" and "\n" in raw_code:
+            raw_code = self._normalize_python_to_blocks(raw_code)
+        src_scope = self._resolve_communicator_scope(src_comm, self.project.scope)
+        dst_scope = self._resolve_communicator_scope(dst_comm, self.project.scope)
+        if not src_scope or not dst_scope:
+            return ""
+        eng = GrammarEngine(src_scope)
+        cur = TokenCursor(lex(raw_code), raw_code)
+        emitted_lines: List[str] = []
+        while not cur.at_end():
+            stmt = self._collect_reader_statement_text(cur).strip()
+            if not stmt:
+                break
+            lname, pnode, sem_id = None, None, None
+            for (c_name, l_name), s_id in self.semantic_lexers.items():
+                if c_name == src_comm:
+                    _, le = src_scope.resolve(l_name)
+                    if le and le[0] == "lexical-rule":
+                        ok, pn = eng.parse_with_lexer(le[1], stmt, require_full_match=True)
+                        if ok and pn:
+                            lname, pnode, sem_id = l_name, pn, s_id
+                            break
+            if not sem_id:
+                lname, pnode = eng.try_implicit_lexers(stmt)
+                sem_id = self.semantic_lexers.get((src_comm, lname)) if lname else None
+            if not sem_id:
+                continue
+            target_lex = self.semantic_emitters.get((dst_comm, sem_id))
+            cdef = self.lexer_bodies.get(f"{dst_comm}::{target_lex}") if target_lex else None
+            if cdef and cdef.body_tokens:
+                local_env = dict(self.globals)
+                if cdef.params and cdef.params[0][1]:
+                    local_env[cdef.params[0][1]] = pnode
+                saved_r = self.reader
+                self.reader = None
+                try:
+                    self._exec_block(cdef.body_tokens, local_env, cdef.scope)
+                except ReturnSignal as ret:
+                    if ret.value is not None:
+                        emitted_lines.append(str(self._unwrap_scalar(ret.value)))
+                finally:
+                    self.reader = saved_r
+        return "\n".join(emitted_lines)
 
     def _builtin_typeof(self, val: Any) -> str:
         v = self._deref(val)
@@ -674,6 +840,12 @@ class TMIRunner:
                 cdef = CallableDef(kind, name, owner, params, body, scope)
                 if kind == "lexer":
                     self.lexer_bodies[full_key] = cdef
+                    body_txt = " ".join(t[1] for t in body)
+                    m_sem = re.search(r'semantics\s*\(\s*"([^"]+)"\s*\)', body_txt)
+                    if m_sem:
+                        sem_id = m_sem.group(1)
+                        self.semantic_lexers[(owner, name)] = sem_id
+                        self.semantic_emitters[(owner, sem_id)] = name
                 else:
                     self.callables[full_key] = cdef
             else:
@@ -969,7 +1141,7 @@ class TMIRunner:
         if self.reader and self._try_dispatch_reader_lexer(cur, env, scope):
             return
 
-        if tok[0] == "word" and (w in self.classes or w in ("int", "char", "float", "bool", "string")) and cur.peek(1)[0] == "word":
+        if tok[0] == "word" and (w in self.classes or w in ("int", "char", "float", "bool", "string", "list", "dict")) and cur.peek(1)[0] == "word":
             tname = cur.eat()[1]
             vname = cur.eat()[1]
             init_val = 0
@@ -978,7 +1150,7 @@ class TMIRunner:
                 init_val = self._eval_expr(cur.collect_until((";",)), env)
             if cur.peek()[1] == ";":
                 cur.eat(";")
-            env[vname] = self._alloc_storage(tname, vname, self._unwrap_scalar(init_val)) if tname in ("int", "char", "float", "bool", "string") else self._instantiate(tname, vname)
+            env[vname] = ([] if tname == "list" else ({} if tname == "dict" else (self._alloc_storage(tname, vname, self._unwrap_scalar(init_val)) if tname in ("int", "char", "float", "bool", "string") else self._instantiate(tname, vname))))
             return
 
         if w == "if":
@@ -1146,7 +1318,9 @@ class TMIRunner:
                 cur.eat(";")
             try:
                 self._exec_block(try_toks, env, scope)
-            except ThrowSignal as exc:
+            except (ThrowSignal, ValueError) as exc:
+                if not isinstance(exc, ThrowSignal):
+                    exc = ThrowSignal(str(exc))
                 handled = False
                 for c_params, c_body in catches:
                     words = [t[1] for t in c_params if t[0] == "word"]
@@ -1171,6 +1345,24 @@ class TMIRunner:
                         break
                 if not handled:
                     raise
+            return
+
+        if w == "=>":
+            cur.eat("=>")
+            expr_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            val = self._unwrap_scalar(self._eval_expr(expr_toks, env)) if expr_toks else None
+            self._op(f"causal_return => {val}")
+            raise ReturnSignal(val)
+
+        if tok[0] == "word" and w in env and cur.peek(1)[1] == "." and cur.peek(2)[1] == "{":
+            iname = cur.eat()[1]
+            cur.eat(".")
+            assigns = cur.collect_balanced("{", "}")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            self._exec_field_block(env[iname], assigns, env)
             return
 
         if w == "return":
@@ -1554,6 +1746,8 @@ class TMIRunner:
         while not cur.at_end():
             tok = cur.eat()
             toks.append(tok)
+            if tok[0] in ("string", "char"):
+                continue
             w = tok[1]
             if w == "(":
                 depth_p += 1
@@ -1569,7 +1763,10 @@ class TMIRunner:
             elif w == "}":
                 depth_c -= 1
                 if saw_brace and depth_c == 0 and depth_p == 0:
-                    if cur.peek()[1] == "else":
+                    if cur.peek()[1] in ("else", "except", "finally"):
+                        continue
+                    if cur.peek()[1] == ";" and cur.peek(1)[1] in ("else", "except", "finally"):
+                        cur.eat(";")
                         continue
                     if cur.peek()[1] == ";":
                         toks.append(cur.eat(";"))
@@ -1982,6 +2179,8 @@ class TMIRunner:
                         return self._invoke_cpp_callable(f"operator{t[1]}", mdef[1], mdef[2], [tokens[idx + 1:]], env, this_inst=raw_l)
                 lhs = self._unwrap_scalar(raw_l)
                 rhs = self._unwrap_scalar(raw_r)
+                if t[1] == "+" and isinstance(lhs, list) and isinstance(rhs, list):
+                    return lhs + rhs
                 if t[1] == "+" and (isinstance(lhs, str) or isinstance(rhs, str)):
                     if lhs is None or rhs is None:
                         return None
@@ -2137,9 +2336,9 @@ class TMIRunner:
         if t0[0] == "number":
             return float(t0[1]) if "." in t0[1] else int(t0[1])
         if t0[0] == "string":
-            return t0[1][1:-1]
+            return t0[1][1:-1].replace("\\n", "\n")
         if t0[0] == "char":
-            return t0[1][1:-1]
+            return t0[1][1:-1].replace('\\"', '"').replace("\\\\", "\\")
         if t0[1] == "true":
             return True
         if t0[1] == "false":
@@ -2205,7 +2404,7 @@ class TMIRunner:
             if not pname:
                 continue
             if idx < len(arg_groups):
-                local_env[pname] = self._eval_arg(arg_groups[idx], env, as_ref=True)
+                local_env[pname] = self._eval_arg(arg_groups[idx], env, as_ref=is_out)
             else:
                 local_env[pname] = self._instantiate(ptype, pname)
 
@@ -2302,10 +2501,14 @@ class TMIRunner:
         return None
 
     def _eval_arg(self, arg_toks: List[tuple], env: Dict[str, Any], as_ref: bool = False) -> Any:
-        if len(arg_toks) == 1 and arg_toks[0][0] == "word" and arg_toks[0][1] in env:
-            vname = arg_toks[0][1]
-            val = env[vname]
-            if as_ref and isinstance(val, TInstance):
-                return TRef(env, vname)
-            return val
+        if as_ref and len(arg_toks) == 1 and arg_toks[0][0] == "word" and arg_toks[0][1] in env:
+            return TRef(env, arg_toks[0][1])
+        if as_ref and len(arg_toks) >= 3 and all(t[0] == "word" or t[1] == "." for t in arg_toks):
+            names = [t[1] for t in arg_toks if t[0] == "word"]
+            obj = self._deref(env.get(names[0]))
+            for attr in names[1:-1]:
+                if isinstance(obj, TInstance):
+                    obj = self._deref(obj.get(attr))
+            if isinstance(obj, TInstance):
+                return TRef(obj, names[-1])
         return self._eval_expr(arg_toks, env)

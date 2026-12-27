@@ -394,7 +394,7 @@ class GrammarEngine:
             target_type = param_name
 
         # Normalize whitespace/comments to single blank ' ' per lexical word rules
-        norm_text, _ = normalize_lexical_stream(input_text)
+        norm_text = input_text if lexer_rule.name.startswith('sem_') else normalize_lexical_stream(input_text)[0]
 
         start_pos = self._skip_ws(norm_text, 0)
         ok, next_pos, node = self._match_ref(target_type, norm_text, start_pos)
@@ -542,6 +542,28 @@ class GrammarEngine:
                  return True, pos + len(val), ParseNode('char_literal', val)
              self._record_fail(pos, 'char_literal')
              return False, pos, None
+
+        if ref_name in ('to_rparen', 'to_rbrace', 'to_semicolon', 'to_lbrace'):
+            stop_ch = {'to_rparen': ')', 'to_rbrace': '}', 'to_semicolon': ';', 'to_lbrace': '{'}[ref_name]
+            j, d_p, d_b, d_c = pos, 0, 0, 0
+            while j < len(text):
+                c = text[j]
+                if c in ('"', "'"):
+                    q_pat = r'"(?:\\.|[^"\n])*"' if c == '"' else r"'(?:\\.|[^'\n])*'"
+                    qm = re.match(q_pat, text[j:])
+                    if qm:
+                        j += len(qm.group(0))
+                        continue
+                if d_p == 0 and d_b == 0 and d_c == 0 and c == stop_ch:
+                    break
+                if c == '(': d_p += 1
+                elif c == ')': d_p -= 1
+                elif c == '[': d_b += 1
+                elif c == ']': d_b -= 1
+                elif c == '{': d_c += 1
+                elif c == '}': d_c -= 1
+                j += 1
+            return True, j, ParseNode(ref_name, text[pos:j])
 
         if ref_name == 'string_literal':
              m = re.match(r'(?:"(?:\\.|[^"])*"|“(?:\\.|[^”])*”)', text[pos:])
