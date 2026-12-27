@@ -95,6 +95,10 @@ lexunion unary_op
 
 lexunion arith_op
 {
+    "+=";
+    "-=";
+    "*=";
+    "/=";
     "+";
     "-";
     "*";
@@ -121,6 +125,8 @@ lexunion binary_op
 lexunion primary_expr
 {
     literal;
+    sentence { identifier; blanks; "++"; };
+    sentence { identifier; blanks; "--"; };
     identifier;
     sentence { unary_op; blanks; identifier; };
 };
@@ -235,6 +241,30 @@ sentence expr_statement
     ";";
 };
 
+lexunion for_init
+{
+    var_declaration;
+    expr_statement;
+    ";";
+};
+
+sentence code_for
+{
+    "for";
+    blanks;
+    "(";
+    blanks;
+    for_init init;
+    blanks;
+    code_expression cond;
+    ";";
+    blanks;
+    code_expression step;
+    ")";
+    blanks;
+    code_block body;
+};
+
 sentence asm_block
 {
     "{";
@@ -254,6 +284,7 @@ lexunion control_statement
     var_declaration;
     code_if;
     code_while;
+    code_for;
     code_return;
     code_call;
     code_asm;
@@ -325,6 +356,7 @@ Cpp_processor::{
     // Keyword-anchored executable lexers
     lexer if(sentence code_if stmt);
     lexer while(sentence code_while stmt);
+    lexer for(sentence code_for stmt);
     lexer return(sentence code_return stmt);
 
     // Inline assembly lexer delegating to `Asm_processor`
@@ -336,5 +368,5 @@ Cpp_processor::{
     };
 
     // Dispatch enumeration of statement lexers
-    enum controlling (lexer) { decl, expr, call, block, if, while, return, _asm };
+    enum controlling (lexer) { decl, expr, call, block, if, while, for, return, _asm };
 };

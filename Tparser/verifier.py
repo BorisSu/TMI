@@ -150,6 +150,7 @@ class VerifierMixin:
         self._resolve_deferred_headers()
         self.i = 0
         self.cur_scope = self.file.scope
+        self.active_reader = getattr(self.file, "reader", None)
         self.scope_stack = []
         self._sync_lex_module(self.file.scope)
         self.grammar.verify_scope(self.file.scope)
@@ -213,14 +214,48 @@ class VerifierMixin:
                 continue
 
             if w in ("_reader", "_writer") and self.peek(1)[1] == ":=":
-
-                self.eat()
+                role = self.eat()[1]
                 self.eat(":=")
                 if self.peek()[0] == "word":
-                    self.eat()
+                    comm_name = self.eat()[1]
+                    if role == "_reader":
+                        self.active_reader = comm_name
                 if self.peek()[1] == ";":
                     self.eat(";")
                 continue
+
+            if self.active_reader == "Cpp_processor" and w not in ("#", "^", "}"):
+                comm_scope = self.file.project.communicators.get("Cpp_processor")
+                has_cpp_lexers = isinstance(comm_scope, Scope) and any(
+                    isinstance(v, tuple) and v[0] == "lexical-rule" for v in comm_scope.members.values()
+                )
+                if has_cpp_lexers:
+                    if w == "_asm":
+                        self.eat("_asm")
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
+                        if self.peek()[1] == ";":
+                            self.eat(";")
+                        continue
+                    if w in ("if", "while", "for"):
+                        self.eat()
+                        if self.peek()[1] == "(":
+                            self.skip_balanced("(", ")")
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
+                            if w == "if" and self.peek()[1] == "else":
+                                self.eat("else")
+                                if self.peek()[1] == "{":
+                                    self.skip_balanced("{", "}")
+                        elif not self.at_end():
+                            self.skip_to((";",))
+                            if self.peek()[1] == ";":
+                                self.eat(";")
+                        continue
+                    self.skip_to((";",))
+                    if self.peek()[1] == ";":
+                        self.eat(";")
+                    continue
 
             path = self.read_dot_path()
             full_name = ".".join(path)
@@ -473,6 +508,25 @@ class VerifierMixin:
                 self.verify_association_chain(head_scope=head_scope)
                 continue
 
+            if s is None and "." in full_name:
+                parts = full_name.split(".")
+                hs, hentry = self.cur_scope.resolve(parts[0])
+                if hs and hentry and hentry[0] in ("instance", "field", "anon-param"):
+                    _, cls_entry = self.cur_scope.resolve(hentry[1])
+                    if cls_entry and isinstance(cls_entry[1], Scope):
+                        cur_cls = cls_entry[1]
+                        ok_chain = True
+                        for p in parts[1:]:
+                            fs, fentry = cur_cls.resolve(p)
+                            if not fs:
+                                ok_chain = False
+                                break
+                            if fentry and fentry[0] in ("instance", "field"):
+                                _, sub_cls = self.cur_scope.resolve(fentry[1])
+                                if sub_cls and isinstance(sub_cls[1], Scope):
+                                    cur_cls = sub_cls[1]
+                        if ok_chain:
+                            s, entry = hs, hentry
             if s is None and full_name not in BUILTIN_KEYWORDS:
                 _, ev_entry = self.cur_scope.resolve("event")
                 if ev_entry and isinstance(ev_entry[1], Scope):
@@ -595,6 +649,12 @@ class VerifierMixin:
             elif tok[1] == "[" and depth == 1:
                 self.skip_balanced("[", "]")
                 continue
+            elif tok[1] == "{" and depth == 1:
+                self.skip_balanced("{", "}")
+                if not got_arg:
+                    args.append(("{...}", tok))
+                    got_arg = True
+                continue
             elif tok[1] == "," and depth == 1:
                 if not got_arg:
                     args.append((None, tok))
@@ -613,7 +673,10 @@ class VerifierMixin:
             actuals = [(self.eat()[1], self.t[self.i - 1])] if (not self.at_end() and self.peek()[1] not in (";", ",", ")", "]", "}", "@")) else []
 
         if not s:
-            self.warn(f"{name}: called but not declared", name_tok)
+            if name in ("say", "printf"):
+                self.info.append(("builtin-call", f"{name}(...)", "OK"))
+            else:
+                self.warn(f"{name}: called but not declared", name_tok)
             self.verify_association_chain(head_scope=self._get_event_scope()) if self.peek()[1] == "@" else self.expect_sentence_separator(name_tok)
             return
 

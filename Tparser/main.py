@@ -4,6 +4,7 @@ import json
 from lexer   import lex
 from project import Project
 from module  import ModuleParser
+from runner  import TMIRunner
 
 def print_messages(label, items, source_lines=None, max_src=60):
     print(f'  {label}:')
@@ -43,11 +44,12 @@ def export_json(proj, proj_dir, file_containers):
 
 def main():
     if len(sys.argv) < 2:
-        print('Usage: python main.py <projdir> [--json]')
+        print('Usage: python main.py <projdir> [--json] [--run]')
         sys.exit(1)
 
     proj_dir = sys.argv[1]
     as_json = '--json' in sys.argv[2:]
+    do_run  = '--run'  in sys.argv[2:]
 
     proj = Project()
     file_containers = proj.load_directory(proj_dir)
@@ -67,6 +69,12 @@ def main():
     # Pass 2: Verify references, dot-paths, types, associations, and lexers across all files
     for fc in file_containers:
         fc.parser.verify()
+
+    if do_run:
+        print('\n=== RUNNING IMPERATIVE & LEXER EXECUTION ===')
+        runner = TMIRunner(proj, file_containers)
+        runner.run()
+        return
 
     if as_json:
         export_json(proj, proj_dir, file_containers)

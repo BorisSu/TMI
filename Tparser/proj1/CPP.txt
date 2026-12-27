@@ -1,4 +1,3 @@
-using lexicals.t
 // ============================================================================
 //  Language T Specification of C++ Fundamental Types & Literals
 //  (Converted to strict Language T syntax)
@@ -123,7 +122,7 @@ char::{
     info <<compare>> {==, !=, <, >, <=, >=} (char op2)/priority(+10);
     proc to_int(out int code);
     proc = (char src)/priority(+2);
-    proce*();
+    proc e*();
 };
 
 // ----------------------------------------------------------------------------

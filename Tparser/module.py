@@ -100,11 +100,19 @@ class ModuleParser(VerifierMixin):
         self.err(f"unbalanced {open_tok}...{close_tok}")
 
     def read_dot_path(self):
-        """Consume a.b.c and return list of segment names."""
-        parts = [self.eat()[1]]
+        """Consume a.b.c (including hyphenated names like indie-language) and return list of segment names."""
+        head = self.eat()[1]
+        while self.peek()[1] == "-" and self.peek(1)[0] == "word":
+            self.eat("-")
+            head += "-" + self.eat()[1]
+        parts = [head]
         while self.peek()[1] == "." and self.peek(1)[0] == "word":
             self.eat(".")
-            parts.append(self.eat()[1])
+            seg = self.eat()[1]
+            while self.peek()[1] == "-" and self.peek(1)[0] == "word":
+                self.eat("-")
+                seg += "-" + self.eat()[1]
+            parts.append(seg)
         return parts
 
     def is_word_like(self, tok):
@@ -223,8 +231,8 @@ class ModuleParser(VerifierMixin):
             if stop_tok and kw == stop_tok:
                 break
 
-            # Reject bare name[ ... ] (must be name@[ ... ] for use)
-            if tok[0] == "word" and self.peek(1)[1] == "[":
+            # Reject bare name[ ... ] (must be name@[ ... ] for use) in Language T mode
+            if tok[0] == "word" and self.peek(1)[1] == "[" and getattr(self.file, "reader", None) != "Cpp_processor":
                 self.err(f'{kw}[ ... ] is declaration syntax; use {kw}@[ ... ] for associations', tok)
                 self.skip_to((";",))
                 if self.peek()[1] == ";":
@@ -331,9 +339,7 @@ class ModuleParser(VerifierMixin):
                 if self.peek(0)[0] == "word":
                     tname = self.peek()[1]
                     offset = 1
-                    if self.peek(offset)[1] == "&" or (
-                        self.peek(offset)[1] in ("*", "**") and self.has_postfix_op(tname, self.peek(offset)[1], scope)
-                    ):
+                    if self.peek(offset)[1] in ("&", "*", "**") and self.peek(offset + 1)[0] == "word":
                         offset += 1
                     if self.peek(offset)[0] == "word" and self.is_type_name(tname, scope):
                         self.eat()

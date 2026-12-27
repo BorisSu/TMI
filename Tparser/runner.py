@@ -1,0 +1,1586 @@
+#!/usr/bin/env python3
+"""
+runner.py (v19)
+Unified TMI Runner for Language T.
+Supports:
+  1. High-level imperative T (`rule`, `#proc(...)`, `if/else`, `while`, `for`, `switch`, `info` predicates)
+  2. Causal event links (`event() => rule()`)
+  3. Dynamic communicator switching (`_reader := Cpp_processor;`) and `GrammarEngine` lexer dispatch
+  4. C++ innate processor runtime (`Cpp_processor`, `Asm_processor`, `storage_object`, `memory`, `EAX`, `_asm`)
+"""
+
+import operator
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from lexer import lex
+from grammar import GrammarEngine, ParseNode
+from scopes import Scope
+
+
+@dataclass
+class TInstance:
+    type_name: str
+    fields: Dict[str, Any] = field(default_factory=dict)
+
+    def get(self, name: str) -> Any:
+        if name not in self.fields:
+            self.fields[name] = None
+        return self.fields[name]
+
+    def set(self, name: str, value: Any) -> None:
+        self.fields[name] = value
+
+    def __repr__(self) -> str:
+        return f"<{self.type_name} {self.fields}>"
+
+
+@dataclass
+class TRef:
+    target_map: Any
+    key: str
+
+    def read(self) -> Any:
+        if isinstance(self.target_map, TInstance):
+            return self.target_map.get(self.key)
+        return self.target_map.get(self.key)
+
+    def write(self, val: Any) -> None:
+        if isinstance(self.target_map, TInstance):
+            self.target_map.set(self.key, val)
+        else:
+            self.target_map[self.key] = val
+
+
+@dataclass
+class CallableDef:
+    kind: str
+    name: str
+    owner: Optional[str]
+    params: List[Tuple[str, Optional[str], bool]]
+    body_tokens: List[tuple]
+    scope: Scope
+    enum_values: List[str] = field(default_factory=list)
+
+
+class ReturnSignal(Exception):
+    def __init__(self, value: Any = None):
+        self.value = value
+
+
+class BreakSignal(Exception):
+    pass
+
+
+class ContinueSignal(Exception):
+    pass
+
+
+class TokenCursor:
+    def __init__(self, tokens: List[tuple], source_text: str = ""):
+        self.t = tokens
+        self.i = 0
+        self.source_text = source_text
+
+    def at_end(self) -> bool:
+        return self.i >= len(self.t)
+
+    def peek(self, k: int = 0) -> tuple:
+        j = self.i + k
+        return self.t[j] if 0 <= j < len(self.t) else (None, None, None, None, None)
+
+    def eat(self, expected_val: Optional[str] = None) -> tuple:
+        if self.at_end():
+            return (None, None, None, None, None)
+        tok = self.t[self.i]
+        if expected_val is not None and tok[1] != expected_val:
+            raise RuntimeError(f"Expected {expected_val!r}, got {tok[1]!r} at line {tok[3]}")
+        self.i += 1
+        return tok
+
+    def collect_balanced(self, open_ch: str, close_ch: str) -> List[tuple]:
+        self.eat(open_ch)
+        depth = 1
+        inner = []
+        while not self.at_end() and depth > 0:
+            tok = self.eat()
+            if tok[1] == open_ch:
+                depth += 1
+                inner.append(tok)
+            elif tok[1] == close_ch:
+                depth -= 1
+                if depth > 0:
+                    inner.append(tok)
+            else:
+                inner.append(tok)
+        return inner
+
+    def collect_until(self, stop_vals: Tuple[str, ...]) -> List[tuple]:
+        out = []
+        depth_p = depth_b = depth_c = 0
+        while not self.at_end():
+            v = self.peek()[1]
+            if depth_p == 0 and depth_b == 0 and depth_c == 0 and v in stop_vals:
+                break
+            tok = self.eat()
+            if tok[1] == "(":
+                depth_p += 1
+            elif tok[1] == ")":
+                depth_p -= 1
+            elif tok[1] == "[":
+                depth_b += 1
+            elif tok[1] == "]":
+                depth_b -= 1
+            elif tok[1] == "{":
+                depth_c += 1
+            elif tok[1] == "}":
+                depth_c -= 1
+            out.append(tok)
+        return out
+
+
+class TMIRunner:
+    def __init__(self, project, file_containers, trace: bool = False):
+        self.project = project
+        self.files = file_containers
+        import sys as _sys
+        self.trace = trace or ("--trace" in _sys.argv)
+        self.globals: Dict[str, Any] = {}
+        self.classes: Dict[str, Dict[str, str]] = {}
+        self.enums: Dict[str, List[str]] = {}
+        self.callables: Dict[str, CallableDef] = {}
+        self.cpp_funcs: Dict[str, Tuple[str, List[Tuple[str, str]], ParseNode]] = {}
+        self.lexer_bodies: Dict[str, CallableDef] = {}
+        self.causal_links: Dict[str, List[str]] = {}
+        self.memory = bytearray(0x10000)
+        self.next_addr = 0x1000
+        self.registers: Dict[str, int] = {"EAX": 0, "EBX": 0, "ECX": 0, "EDX": 0, "IP": 0}
+        self.reader: Optional[str] = None
+        self.writer: Optional[str] = None
+        self.stdout: List[str] = []
+
+        self._register_builtins()
+
+    def _op(self, msg: str):
+        if self.trace:
+            print(f"  [OP] {msg}", flush=True)
+
+    def _deref(self, val: Any) -> Any:
+        while isinstance(val, TRef):
+            val = val.read()
+        return val
+
+    def _unwrap_scalar(self, val: Any) -> Any:
+        val = self._deref(val)
+        if isinstance(val, TInstance):
+            if val.type_name in ("int", "char", "float", "bool") and "val" in val.fields:
+                return val.fields["val"]
+            user_keys = [k for k in val.fields if k not in ("_name", "contents", "addr", "size")]
+            if len(user_keys) == 1:
+                return self._unwrap_scalar(val.fields[user_keys[0]])
+        return val
+
+    def _alloc_storage(self, type_name: str, inst_name: str, init_val: Any = 0) -> TInstance:
+        sizes = {"char": 1, "bool": 1, "int": 4, "float": 4}
+        sz = sizes.get(type_name, 4)
+        addr = self.next_addr
+        self.next_addr += sz
+        inst = TInstance(
+            type_name=type_name,
+            fields={"_name": inst_name, "addr": addr, "size": sz, "val": init_val},
+        )
+        self._sync_to_memory(inst)
+        self._op(f"alloc {type_name} {inst_name} @ addr={addr} init={init_val}")
+        return inst
+
+    def _alloc_array(self, type_name: str, inst_name: str, length: int) -> TInstance:
+        sizes = {"char": 1, "bool": 1, "int": 4, "float": 4}
+        elem_sz = sizes.get(type_name, 4)
+        addr = self.next_addr
+        self.next_addr += elem_sz * length
+        self._op(f"alloc array {type_name}[{length}] {inst_name} @ addr={addr}")
+        return TInstance(
+            type_name=f"{type_name}[]",
+            fields={"_name": inst_name, "addr": addr, "elem_size": elem_sz, "length": length},
+        )
+
+    def _sync_to_memory(self, inst: TInstance):
+        if not isinstance(inst, TInstance) or "addr" not in inst.fields:
+            return
+        addr = inst.fields["addr"]
+        val = inst.fields.get("val", 0) or 0
+        if inst.type_name == "int":
+            self.memory[addr:addr + 4] = int(val).to_bytes(4, "little", signed=True)
+        elif inst.type_name in ("char", "bool"):
+            b = ord(val) if isinstance(val, str) and val else int(val)
+            self.memory[addr] = b & 0xFF
+
+    def _sync_from_memory(self, inst: TInstance):
+        if not isinstance(inst, TInstance) or "addr" not in inst.fields:
+            return
+        addr = inst.fields["addr"]
+        if inst.type_name == "int":
+            inst.fields["val"] = int.from_bytes(self.memory[addr:addr + 4], "little", signed=True)
+        elif inst.type_name == "char":
+            inst.fields["val"] = self.memory[addr]
+
+    def _register_builtins(self):
+        self.builtins = {
+            "say": self._builtin_say,
+            "printf": self._builtin_printf,
+            "visible": self._builtin_visible,
+            "say_list_in": self._builtin_say_list_in,
+            "move_all_in": self._builtin_move_all_in,
+            "remove_from_play": self._builtin_remove_from_play,
+            "sum_weights": self._builtin_sum_weights,
+            "breaking_strain": self._builtin_breaking_strain,
+            "execute_asm": self._builtin_execute_asm,
+            "Asm_processor::execute_asm": self._builtin_execute_asm,
+            "fire_event": self.trigger_event,
+        }
+
+    # --- Built-in Implementations ---
+    def _builtin_say(self, msg: Any):
+        text = str(self._unwrap_scalar(msg))
+        self.stdout.append(text)
+        print(text, flush=True)
+
+    def _builtin_printf(self, fmt: str, *args):
+        clean_args = tuple(self._unwrap_scalar(a) for a in args)
+        text = str(self._unwrap_scalar(fmt)) % clean_args if clean_args else str(self._unwrap_scalar(fmt))
+        self.stdout.append(text)
+        print(text, end="", flush=True)
+
+    def _builtin_visible(self, obj: Any) -> bool:
+        obj = self._deref(obj)
+        if isinstance(obj, TInstance):
+            vis = obj.fields.get("visible")
+            in_p = obj.fields.get("in_play")
+            return (vis is not False) and (in_p is not False)
+        return True
+
+    def _builtin_say_list_in(self, container: Any):
+        container = self._deref(container)
+        items = container.fields.get("contents") or [] if isinstance(container, TInstance) else []
+        names = []
+        for x in items:
+            x = self._deref(x)
+            if isinstance(x, TInstance):
+                names.append(x.fields.get("_name", str(x)))
+            else:
+                names.append(str(x))
+        line = ", ".join(names) if names else "(nothing)"
+        self.stdout.append(line)
+        print(line, flush=True)
+
+    def _builtin_move_all_in(self, container: Any, dest: Any):
+        container = self._deref(container)
+        dest = self._deref(dest)
+        if not isinstance(container, TInstance):
+            return
+        items = container.fields.get("contents") or []
+        for item in items:
+            item = self._deref(item)
+            if isinstance(item, TInstance):
+                item.set("location", dest)
+        container.set("contents", [])
+
+    def _builtin_remove_from_play(self, target: Any):
+        target = self._deref(target)
+        if isinstance(target, TInstance):
+            target.set("in_play", False)
+            target.set("visible", False)
+
+    def _builtin_sum_weights(self, items: Any, total_ref: Any):
+        total = 0
+        items = self._deref(items)
+        if isinstance(items, list):
+            for it in items:
+                it = self._deref(it)
+                if isinstance(it, TInstance):
+                    w = self._deref(it.fields.get("item_weight"))
+                    if isinstance(w, TInstance):
+                        total += w.fields.get("kg_value", 0) or 0
+        inst = self._deref(total_ref)
+        if isinstance(inst, TInstance):
+            inst.set("kg_value", total)
+
+    def _builtin_breaking_strain(self, box: Any, limit_ref: Any):
+        box = self._deref(box)
+        if isinstance(box, TInstance):
+            lim = self._deref(box.fields.get("strain_limit"))
+            target = self._deref(limit_ref)
+            if isinstance(lim, TInstance) and isinstance(target, TInstance):
+                target.set("kg_value", lim.fields.get("kg_value", 0))
+
+    def _builtin_execute_asm(self, asm_code: Any, env: Optional[Dict[str, Any]] = None):
+        lookup = env if env is not None else self.globals
+        if isinstance(asm_code, ParseNode):
+            code = asm_code.text
+        else:
+            code = str(self._deref(asm_code)).strip()
+
+        self._op(f"execute_asm: {code!r}")
+        m_mov = re.search(r"mov\s+(EAX|EBX|ECX|EDX)\s*,\s*([A-Za-z_]\w*|0x[0-9a-fA-F]+|\d+)", code, re.IGNORECASE)
+        if m_mov:
+            reg = m_mov.group(1).upper()
+            operand = m_mov.group(2)
+            target_inst = lookup.get(operand) or self.globals.get(operand)
+            if isinstance(target_inst, TInstance):
+                self.registers[reg] = target_inst.fields.get("addr", 0)
+            else:
+                self.registers[reg] = int(operand, 0)
+            self._op(f"  reg {reg} = {self.registers[reg]}")
+
+        m_inc = re.search(r"inc\s+(?:dword\s+ptr\s+)?\[\s*(EAX|EBX|ECX|EDX)\s*\]", code, re.IGNORECASE)
+        if m_inc:
+            reg = m_inc.group(1).upper()
+            addr = self.registers.get(reg, 0)
+            if 0 <= addr + 4 <= len(self.memory):
+                val = int.from_bytes(self.memory[addr:addr + 4], "little", signed=True)
+                self.memory[addr:addr + 4] = (val + 1).to_bytes(4, "little", signed=True)
+                self._op(f"  mem[{addr}] = {val + 1}")
+                for inst in list(lookup.values()) + list(self.globals.values()):
+                    if isinstance(inst, TInstance) and inst.fields.get("addr") == addr:
+                        self._sync_from_memory(inst)
+
+    # --- Public Execution API ---
+    def run(self):
+        for fc in self.files:
+            if fc.name.startswith("stdlib"):
+                continue
+            self._index_file(fc)
+
+        for fc in self.files:
+            if fc.name.startswith("stdlib"):
+                continue
+            self._execute_top_level(fc)
+
+    def trigger_event(self, event_name: str, *args):
+        for triggered in self.causal_links.get(event_name, []):
+            arg_toks = [[("word", a, 0, 0, 0)] if isinstance(a, str) else [("number", str(a), 0, 0, 0)] for a in args]
+            self._invoke_callable(triggered, arg_toks, self.globals)
+
+    # --- Pass 3: Indexing Declarations & Bodies ---
+    def _index_file(self, fc):
+        cur = TokenCursor(lex(fc.source), fc.source)
+        while not cur.at_end():
+            kw = cur.peek()[1]
+
+            if kw == "enum":
+                cur.eat("enum")
+                ename = cur.eat()[1] if cur.peek()[0] == "word" else None
+                if cur.peek()[1] == "(":
+                    cur.collect_balanced("(", ")")
+                if cur.peek()[1] == ":":
+                    cur.eat(":")
+                    cur.eat()
+                members = []
+                if cur.peek()[1] == "{":
+                    ebody = cur.collect_balanced("{", "}")
+                    ecur = TokenCursor(ebody)
+                    while not ecur.at_end():
+                        t = ecur.eat()
+                        if t[0] in ("word", "opword") or t[1] in ("<", ">", "==", "!=", "<=", ">="):
+                            members.append(t[1])
+                if ename:
+                    self.enums[ename] = members
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            if kw in ("class", "struct"):
+                cur.eat()
+                cname = cur.eat()[1]
+                base_name = None
+                if cur.peek()[1] == ":":
+                    cur.eat(":")
+                    base_name = cur.eat()[1]
+                fields_schema: Dict[str, str] = {}
+                if base_name and base_name in self.classes:
+                    fields_schema.update(self.classes[base_name])
+                if cur.peek()[1] == "{":
+                    body = cur.collect_balanced("{", "}")
+                    bcur = TokenCursor(body)
+                    while not bcur.at_end():
+                        t0 = bcur.peek()
+                        if t0[1] in ("public", "private", "protected") and bcur.peek(1)[1] == ":":
+                            bcur.eat()
+                            bcur.eat(":")
+                            continue
+                        if t0[0] == "word" and (bcur.peek(1)[0] == "word" or (bcur.peek(1)[1] == ".." and bcur.peek(2)[0] == "word")):
+                            ftype = bcur.eat()[1]
+                            if bcur.peek()[1] == "..":
+                                bcur.eat("..")
+                                ftype += ".."
+                            fname = bcur.eat()[1]
+                            fields_schema[fname] = ftype
+                            while bcur.peek()[1] == ",":
+                                bcur.eat(",")
+                                fields_schema[bcur.eat()[1]] = ftype
+                        bcur.eat()
+                self.classes[cname] = fields_schema
+                if cur.peek()[1] == "[":
+                    attr_toks = cur.collect_balanced("[", "]")
+                    acur = TokenCursor(attr_toks)
+                    while not acur.at_end():
+                        at0 = acur.peek()
+                        if at0[1] in ("public", "private", "protected") and acur.peek(1)[1] == ":":
+                            acur.eat()
+                            acur.eat(":")
+                            continue
+                        if at0[0] == "word" and (acur.peek(1)[0] == "word" or (acur.peek(1)[1] == ".." and acur.peek(2)[0] == "word")):
+                            ftype = acur.eat()[1]
+                            if acur.peek()[1] == "..":
+                                acur.eat("..")
+                                ftype += ".."
+                            fname = acur.eat()[1]
+                            fields_schema[fname] = ftype
+                            while acur.peek()[1] == ",":
+                                acur.eat(",")
+                                fields_schema[acur.eat()[1]] = ftype
+                        acur.eat()
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            if kw in ("proc", "func", "rule", "info", "lexer"):
+                kind = cur.eat()[1]
+                if kind == "lexer" and cur.peek()[1] == "implicit":
+                    cur.eat("implicit")
+                enum_vals: List[str] = []
+                if kind == "info" and cur.peek()[1] == "{":
+                    eb = cur.collect_balanced("{", "}")
+                    enum_vals = [t[1] for t in eb if t[0] == "word"]
+                owner = None
+                name = None
+                if cur.peek()[0] == "word":
+                    name = cur.eat()[1]
+                    if kind in ("func", "rule") and cur.peek()[0] == "word":
+                        name = cur.eat()[1]
+                    if cur.peek()[1] == "::":
+                        cur.eat("::")
+                        owner = name
+                        name = cur.eat()[1]
+                params = []
+                if cur.peek()[1] == "(":
+                    p_toks = cur.collect_balanced("(", ")")
+                    params = self._parse_param_list(p_toks)
+                if cur.peek()[1] == "/" and cur.peek(1)[1] == "priority":
+                    cur.eat("/")
+                    cur.eat("priority")
+                    if cur.peek()[1] == "(":
+                        cur.collect_balanced("(", ")")
+                body_toks = []
+                if cur.peek()[1] == "{":
+                    body_toks = cur.collect_balanced("{", "}")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+
+                if kind == "info" and enum_vals and not name:
+                    for ev_name in enum_vals:
+                        cdef = CallableDef(kind, ev_name, owner, params, body_toks, fc.scope, enum_vals)
+                        if body_toks or ev_name not in self.callables:
+                            self.callables[ev_name] = cdef
+                elif name:
+                    full_key = f"{owner}::{name}" if owner else name
+                    cdef = CallableDef(kind, name, owner, params, body_toks, fc.scope, enum_vals)
+                    if kind == "lexer":
+                        self.lexer_bodies[full_key] = cdef
+                    elif body_toks or full_key not in self.callables:
+                        self.callables[full_key] = cdef
+                continue
+
+            if cur.peek()[0] == "word" and cur.peek(1)[1] == "::" and cur.peek(2)[1] == "{":
+                owner = cur.eat()[1]
+                cur.eat("::")
+                block = cur.collect_balanced("{", "}")
+                self._index_owner_block(owner, block, fc.scope)
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            cur.eat()
+
+    def _index_owner_block(self, owner: str, tokens: List[tuple], scope: Scope):
+        cur = TokenCursor(tokens)
+        while not cur.at_end():
+            kw = cur.peek()[1]
+            if kw in ("proc", "func", "rule", "lexer"):
+                kind = cur.eat()[1]
+                if kind == "lexer" and cur.peek()[1] == "implicit":
+                    cur.eat("implicit")
+                name = cur.eat()[1]
+                params = []
+                if cur.peek()[1] == "(":
+                    params = self._parse_param_list(cur.collect_balanced("(", ")"))
+                if cur.peek()[1] == "/" and cur.peek(1)[1] == "priority":
+                    cur.eat("/")
+                    cur.eat("priority")
+                    if cur.peek()[1] == "(":
+                        cur.collect_balanced("(", ")")
+                body = cur.collect_balanced("{", "}") if cur.peek()[1] == "{" else []
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                full_key = f"{owner}::{name}"
+                cdef = CallableDef(kind, name, owner, params, body, scope)
+                if kind == "lexer":
+                    self.lexer_bodies[full_key] = cdef
+                else:
+                    self.callables[full_key] = cdef
+            else:
+                cur.eat()
+
+    def _parse_param_list(self, tokens: List[tuple]) -> List[Tuple[str, Optional[str], bool]]:
+        params = []
+        cur = TokenCursor(tokens)
+        while not cur.at_end():
+            if cur.peek()[1] == ",":
+                cur.eat(",")
+                continue
+            is_out = False
+            if cur.peek()[1] in ("out", "local"):
+                is_out = cur.eat()[1] == "out"
+            if cur.peek()[0] == "word":
+                ptype = cur.eat()[1]
+                if cur.peek()[1] == "..":
+                    cur.eat("..")
+                    ptype += ".."
+                if cur.peek()[1] in ("&", "*"):
+                    cur.eat()
+                pname = cur.eat()[1] if cur.peek()[0] == "word" else None
+                params.append((ptype, pname, is_out))
+            else:
+                cur.eat()
+        return params
+
+    # --- Pass 4: Top-Level Execution ---
+    def _execute_top_level(self, fc):
+        self._op(f"=== FILE: {fc.name} ===")
+        if any(fc.name.startswith(p) for p in ("run", "test")) or fc.name not in ("fundtype", "lexicals"):
+            fname = f"{fc.name}.t" if not fc.name.endswith(".t") else fc.name
+            print(f"[FILE: {fname}]", flush=True)
+        self.reader = fc.reader
+        if fc.writer:
+            self.writer = fc.writer
+
+        cur = TokenCursor(lex(fc.source), fc.source)
+        while not cur.at_end():
+            tok = cur.peek()
+            w = tok[1]
+
+            if w in ("class", "struct", "union", "enum", "proc", "func", "rule", "info", "lexer", "communicator", "using", "typedef", "sentence", "lexunion", "extern"):
+                cur.collect_until((";", "{"))
+                if cur.peek()[1] == "{":
+                    cur.collect_balanced("{", "}")
+                if cur.peek()[1] == "[":
+                    cur.collect_balanced("[", "]")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            if tok[0] == "word" and cur.peek(1)[1] == "::" and cur.peek(2)[1] == "{":
+                cur.eat()
+                cur.eat("::")
+                cur.collect_balanced("{", "}")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            if w in ("_reader", "_writer") and cur.peek(1)[1] == ":=":
+                role = cur.eat()[1]
+                cur.eat(":=")
+                comm = cur.eat()[1]
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                if role == "_reader":
+                    self.reader = comm
+                else:
+                    self.writer = comm
+                self._op(f"set {role} := {comm}")
+                continue
+
+            if self.reader and w not in ("#", "^") and self._try_dispatch_reader_lexer(cur, self.globals, fc.scope):
+                continue
+
+            if tok[0] == "word" and w in self.classes and cur.peek(1)[0] == "word":
+                tname = cur.eat()[1]
+                iname = cur.eat()[1]
+                self._op(f"instantiate {tname} {iname}")
+                self.globals[iname] = self._instantiate(tname, iname)
+                while cur.peek()[1] == ",":
+                    cur.eat(",")
+                    next_name = cur.eat()[1]
+                    self._op(f"instantiate {tname} {next_name}")
+                    self.globals[next_name] = self._instantiate(tname, next_name)
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                continue
+
+            if tok[0] == "word" and w in self.globals and cur.peek(1)[1] == "." and cur.peek(2)[1] == "{":
+                iname = cur.eat()[1]
+                cur.eat(".")
+                assigns = cur.collect_balanced("{", "}")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                self._op(f"field_block {iname}.{{...}}")
+                self._exec_field_block(self.globals[iname], assigns, self.globals)
+                continue
+
+            if tok[0] == "word" and w in self.globals and cur.peek(1)[1] == ".":
+                save_i = cur.i
+                root_name = cur.eat()[1]
+                target = self._deref(self.globals[root_name])
+                while cur.peek()[1] == "." and cur.peek(1)[0] == "word":
+                    cur.eat(".")
+                    attr = cur.eat()[1]
+                    if cur.peek()[1] == "." and cur.peek(1)[1] == "{":
+                        target = self._deref(target.get(attr))
+                        break
+                    elif cur.peek()[1] == "=":
+                        val_toks = cur.collect_until((";",))
+                        if cur.peek()[1] == ";":
+                            cur.eat(";")
+                        val = self._eval_expr(val_toks[1:], self.globals)
+                        self._op(f"assign {root_name}...{attr} = {val}")
+                        target.set(attr, val)
+                        target = None
+                        break
+                    else:
+                        target = self._deref(target.get(attr))
+                if target is not None and cur.peek()[1] == "." and cur.peek(1)[1] == "{":
+                    cur.eat(".")
+                    assigns = cur.collect_balanced("{", "}")
+                    if cur.peek()[1] == ";":
+                        cur.eat(";")
+                    self._op(f"nested_field_block {root_name}...{{...}}")
+                    self._exec_field_block(target, assigns, self.globals)
+                    continue
+                elif target is None:
+                    continue
+                else:
+                    cur.i = save_i
+
+            if tok[0] == "word" and cur.peek(1)[1] == "(" and self._looks_like_causal(cur):
+                ev_name = cur.eat()[1]
+                cur.collect_balanced("(", ")")
+                cur.eat("=>")
+                eff_name = cur.eat()[1]
+                if cur.peek()[1] == "(":
+                    cur.collect_balanced("(", ")")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                self._op(f"causal_link {ev_name} => {eff_name}")
+                self.causal_links.setdefault(ev_name, []).append(eff_name)
+                continue
+
+            if w == "#":
+                cur.eat("#")
+                self._op(f"imperative # {cur.peek()[1]}")
+                self._exec_statement(cur, self.globals, fc.scope)
+                continue
+
+            if tok[0] == "word" and w in self.callables and self.callables[w].kind == "rule":
+                self._op(f"rule_call {w}")
+                self._exec_statement(cur, self.globals, fc.scope)
+                continue
+
+            if tok[0] == "word" and w in self.builtins and cur.peek(1)[1] == "(":
+                self._op(f"builtin_call {w}")
+                self._exec_statement(cur, self.globals, fc.scope)
+                continue
+
+            skipped = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            if skipped:
+                self._op(f"skip_indicative: {' '.join(t[1] for t in skipped[:8])}")
+
+    def _looks_like_causal(self, cur: TokenCursor) -> bool:
+        k = 2
+        depth = 1
+        while cur.peek(k)[1] is not None and depth > 0:
+            if cur.peek(k)[1] == "(":
+                depth += 1
+            elif cur.peek(k)[1] == ")":
+                depth -= 1
+            k += 1
+        return cur.peek(k)[1] == "=>"
+
+    def _instantiate(self, type_name: str, inst_name: str = "", visited: Optional[Set[str]] = None) -> Any:
+        if type_name.endswith(".."):
+            return []
+        if type_name in ("int", "char", "float", "bool") and type_name in self.classes:
+            return self._alloc_storage(type_name, inst_name, 0)
+        if type_name in ("int", "integer"):
+            return 0
+        if type_name == "float":
+            return 0.0
+        if type_name == "bool":
+            return False
+        if type_name == "string":
+            return ""
+        visited = set(visited) if visited else set()
+        if type_name in visited:
+            return None
+        visited.add(type_name)
+        inst = TInstance(type_name=type_name, fields={"_name": inst_name, "contents": []})
+        for fname, ftype in self.classes.get(type_name, {}).items():
+            inst.fields[fname] = self._instantiate(ftype, fname, visited)
+        return inst
+
+    def _exec_field_block(self, inst: TInstance, tokens: List[tuple], env: Dict[str, Any]):
+        inst = self._deref(inst)
+        cur = TokenCursor(tokens)
+        while not cur.at_end():
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+                continue
+            fname = cur.eat()[1]
+            cur.eat("=")
+            val_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            val = self._eval_expr(val_toks, env)
+            self._op(f"  field {fname} = {val}")
+            inst.set(fname, val)
+
+    # --- Imperative Statement & Block Execution ---
+    def _exec_block(self, tokens: List[tuple], env: Dict[str, Any], scope: Scope):
+        cur = TokenCursor(tokens)
+        while not cur.at_end():
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+                continue
+            self._exec_statement(cur, env, scope)
+
+    def _exec_statement(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope):
+        tok = cur.peek()
+        w = tok[1]
+
+        if w == "^":
+            cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            return
+
+        if w in ("_reader", "_writer") and cur.peek(1)[1] == ":=":
+            role = cur.eat()[1]
+            cur.eat(":=")
+            comm = cur.eat()[1]
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            if role == "_reader":
+                self.reader = comm
+            else:
+                self.writer = comm
+            self._op(f"set {role} := {comm}")
+            return
+
+        if self.reader and self._try_dispatch_reader_lexer(cur, env, scope):
+            return
+
+        if tok[0] == "word" and (w in self.classes or w in ("int", "char", "float", "bool")) and cur.peek(1)[0] == "word":
+            tname = cur.eat()[1]
+            vname = cur.eat()[1]
+            init_val = 0
+            if cur.peek()[1] == "=":
+                cur.eat("=")
+                init_val = self._eval_expr(cur.collect_until((";",)), env)
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            env[vname] = self._alloc_storage(tname, vname, init_val) if tname in ("int", "char", "float", "bool") else self._instantiate(tname, vname)
+            return
+
+        if w == "if":
+            cur.eat("if")
+            cond_toks = cur.collect_balanced("(", ")")
+            then_toks = cur.collect_balanced("{", "}") if cur.peek()[1] == "{" else cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            else_toks = []
+            if cur.peek()[1] == "else":
+                cur.eat("else")
+                else_toks = cur.collect_balanced("{", "}") if cur.peek()[1] == "{" else cur.collect_until((";",))
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+            cond_res = bool(self._eval_expr(cond_toks, env))
+            self._op(f"if ({' '.join(t[1] for t in cond_toks)}) -> {cond_res}")
+            if cond_res:
+                self._exec_block(then_toks, env, scope)
+            elif else_toks:
+                self._exec_block(else_toks, env, scope)
+            return
+
+        if w == "while":
+            cur.eat("while")
+            cond_toks = cur.collect_balanced("(", ")")
+            body_toks = cur.collect_balanced("{", "}")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            self._op(f"while ({' '.join(t[1] for t in cond_toks)})")
+            while self._eval_expr(cond_toks, env):
+                try:
+                    self._exec_block(body_toks, env, scope)
+                except ContinueSignal:
+                    continue
+                except BreakSignal:
+                    break
+            return
+
+        if w == "for":
+            cur.eat("for")
+            header = cur.collect_balanced("(", ")")
+            body_toks = cur.collect_balanced("{", "}")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            hcur = TokenCursor(header)
+            init_toks = hcur.collect_until((";",))
+            if hcur.peek()[1] == ";":
+                hcur.eat(";")
+            cond_toks = hcur.collect_until((";",))
+            if hcur.peek()[1] == ";":
+                hcur.eat(";")
+            step_toks = hcur.collect_until((";",))
+            if init_toks:
+                self._exec_block(init_toks + [("special", ";", 0, 0, 0)], env, scope)
+            while not cond_toks or self._eval_expr(cond_toks, env):
+                try:
+                    self._exec_block(body_toks, env, scope)
+                except ContinueSignal:
+                    pass
+                except BreakSignal:
+                    break
+                if step_toks:
+                    self._exec_block(step_toks + [("special", ";", 0, 0, 0)], env, scope)
+            return
+
+        if w == "break":
+            cur.eat("break")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            raise BreakSignal()
+
+        if w == "continue":
+            cur.eat("continue")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            raise ContinueSignal()
+
+        if w == "return":
+            cur.eat("return")
+            expr_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            val = self._eval_expr(expr_toks, env) if expr_toks else None
+            self._op(f"return {val}")
+            raise ReturnSignal(val)
+
+        stmt_toks = cur.collect_until((";",))
+        if cur.peek()[1] == ";":
+            cur.eat(";")
+        if not stmt_toks:
+            return
+
+        depth = 0
+        for idx, t in enumerate(stmt_toks):
+            if t[1] in ("(", "[", "{"):
+                depth += 1
+            elif t[1] in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0 and t[1] in ("=", "+=", "-=", "*=", "/="):
+                lhs = stmt_toks[:idx]
+                rhs = stmt_toks[idx + 1:]
+                val = self._eval_expr(rhs, env)
+                if t[1] != "=":
+                    cur_v = self._unwrap_scalar(self._eval_expr(lhs, env)) or 0
+                    op_map = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}
+                    val = op_map[t[1]](cur_v, val)
+                self._op(f"assign {' '.join(x[1] for x in lhs)} {t[1]} {val}")
+                self._assign_lhs(lhs, val, env)
+                return
+
+        self._eval_expr(stmt_toks, env)
+
+    # --- Executable Lexer Bridge (`GrammarEngine` -> `ParseNode` -> Innate Processor) ---
+    def _resolve_communicator_scope(self, name: str, scope: Scope) -> Optional[Scope]:
+        comm = getattr(self.project, "communicators", {}).get(name)
+        if isinstance(comm, Scope):
+            return comm
+        _, comm_entry = scope.resolve(name)
+        if comm_entry and isinstance(comm_entry[1], Scope):
+            return comm_entry[1]
+        _, comm_entry = self.project.scope.resolve(name)
+        if comm_entry and isinstance(comm_entry[1], Scope):
+            return comm_entry[1]
+        return None
+
+    def _try_dispatch_reader_lexer(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
+        comm_scope = self._resolve_communicator_scope(self.reader, scope)
+        if not comm_scope:
+            return False
+
+        engine = GrammarEngine(comm_scope)
+        save_i = cur.i
+        raw_stmt = self._collect_reader_statement_text(cur)
+        if not raw_stmt:
+            cur.i = save_i
+            return False
+
+        self._op(f"reader[{self.reader}] stmt: {raw_stmt!r}")
+
+        # 1. Keyword-anchored lexer call (`while (...) { ... }`, `if (...) { ... }`, `_asm { ... }`)
+        first_word = raw_stmt.split()[0] if raw_stmt.split() else ""
+        _, lex_entry = comm_scope.resolve(first_word)
+        if lex_entry and lex_entry[0] == "lexical-rule" and lex_entry[1].kind == "lexer" and not lex_entry[1].implicit:
+            ok, parse_node = engine.parse_with_lexer(lex_entry[1], raw_stmt, require_full_match=True)
+            self._op(f"  explicit_lexer {first_word!r} -> ok={ok}")
+            if ok and parse_node:
+                self._execute_innate_node(first_word, parse_node, env, scope)
+                return True
+
+        # 2. Shape-based implicit lexer matching (`int x = 3;`, `sum = sum + x;`, `foo(a);`)
+        lexer_name, parse_node = engine.try_implicit_lexers(raw_stmt)
+        self._op(f"  implicit_lexer -> {lexer_name!r}")
+        if lexer_name and parse_node:
+            self._execute_innate_node(lexer_name, parse_node, env, scope)
+            return True
+
+        # 3. Direct C++ innate fallback when `Cpp_processor` is active
+        if self.reader == "Cpp_processor":
+            m_fn = re.match(
+                r"^(int|char|float|bool|void)\s*\*?\s*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(\{.*\})\s*;?$",
+                raw_stmt.strip(),
+                re.DOTALL,
+            )
+            if m_fn:
+                ret_type, fname, params_str, body_str = m_fn.group(1), m_fn.group(2), m_fn.group(3), m_fn.group(4)
+                parsed_params: List[Tuple[str, str]] = []
+                if params_str.strip():
+                    for p in params_str.split(","):
+                        words = [t[1] for t in lex(p) if t[0] == "word"]
+                        if len(words) >= 2:
+                            parsed_params.append((words[0], words[-1]))
+                self.cpp_funcs[fname] = (ret_type, parsed_params, lex(body_str)[1:-1])
+                self._op(f"  register_cpp_func_fallback {ret_type} {fname}({parsed_params})")
+                return True
+            cur.i = save_i
+            res = self._exec_cpp_innate_fallback(cur, env, scope)
+            self._op(f"  cpp_fallback -> {res}")
+            return res
+
+        cur.i = save_i
+        return False
+
+    def _exec_cpp_innate_fallback(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
+        tok = cur.peek()
+        w = tok[1]
+        if w in ("int", "char", "float", "bool") and cur.peek(1)[0] == "word":
+            vtype = cur.eat()[1]
+            vname = cur.eat()[1]
+            if cur.peek()[1] == "[":
+                cur.eat("[")
+                length = int(cur.eat()[1])
+                cur.eat("]")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                env[vname] = self._alloc_array(vtype, vname, length)
+                return True
+            init_val = 0
+            if cur.peek()[1] == "=":
+                cur.eat("=")
+                expr_toks = cur.collect_until((";",))
+                init_val = self._eval_expr(expr_toks, env)
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            env[vname] = self._alloc_storage(vtype, vname, init_val)
+            return True
+        if w == "_asm":
+            cur.eat("_asm")
+            asm_toks = cur.collect_balanced("{", "}")
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            self._builtin_execute_asm(" ".join(t[1] for t in asm_toks))
+            return True
+        if w in ("if", "while", "for", "return", "break", "continue"):
+            saved_reader = self.reader
+            self.reader = None
+            try:
+                self._exec_statement(cur, env, scope)
+            finally:
+                self.reader = saved_reader
+            return True
+        if tok[0] == "word" and w in self.builtins and cur.peek(1)[1] == "(":
+            stmt_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            self._eval_expr(stmt_toks, env)
+            return True
+        if tok[0] == "word" and w in env:
+            stmt_toks = cur.collect_until((";",))
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            if len(stmt_toks) == 2 and stmt_toks[1][1] in ("++", "--"):
+                delta = 1 if stmt_toks[1][1] == "++" else -1
+                cur_v = self._unwrap_scalar(env.get(w)) or 0
+                self._assign_lhs([stmt_toks[0]], cur_v + delta, env)
+                return True
+            comp_map = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}
+            for idx, t in enumerate(stmt_toks):
+                if t[1] in comp_map:
+                    rhs_v = self._unwrap_scalar(self._eval_expr(stmt_toks[idx + 1:], env)) or 0
+                    cur_v = self._unwrap_scalar(env.get(w)) or 0
+                    res_v = comp_map[t[1]](cur_v, rhs_v)
+                    if t[1] == "/=" and isinstance(cur_v, int) and isinstance(rhs_v, int):
+                        res_v = int(res_v)
+                    self._assign_lhs(stmt_toks[:idx], res_v, env)
+                    return True
+            for idx, t in enumerate(stmt_toks):
+                if t[1] == "=":
+                    lhs_toks = stmt_toks[:idx]
+                    val = self._eval_expr(stmt_toks[idx + 1:], env)
+                    if len(lhs_toks) >= 4 and lhs_toks[1][1] == "[" and lhs_toks[-1][1] == "]":
+                        arr = env.get(w)
+                        index = int(self._unwrap_scalar(self._eval_expr(lhs_toks[2:-1], env)))
+                        if isinstance(arr, TInstance) and "elem_size" in arr.fields:
+                            esz = arr.fields["elem_size"]
+                            offset = arr.fields["addr"] + index * esz
+                            self.memory[offset:offset + esz] = int(val).to_bytes(esz, "little", signed=True)
+                            self._op(f"  cpp_arr_assign {w}[{index}] = {val}")
+                            return True
+                    self._op(f"  cpp_assign {w} = {val}")
+                    self._assign_lhs(lhs_toks, val, env)
+                    return True
+            self._eval_expr(stmt_toks, env)
+            return True
+        return False
+
+    def _collect_reader_statement_text(self, cur: TokenCursor) -> str:
+        if cur.at_end():
+            return ""
+        toks: List[tuple] = []
+        depth_p = depth_b = depth_c = 0
+        saw_brace = False
+        while not cur.at_end():
+            tok = cur.eat()
+            toks.append(tok)
+            w = tok[1]
+            if w == "(":
+                depth_p += 1
+            elif w == ")":
+                depth_p -= 1
+            elif w == "[":
+                depth_b += 1
+            elif w == "]":
+                depth_b -= 1
+            elif w == "{":
+                depth_c += 1
+                saw_brace = True
+            elif w == "}":
+                depth_c -= 1
+                if saw_brace and depth_c == 0 and depth_p == 0:
+                    if cur.peek()[1] == "else":
+                        continue
+                    if cur.peek()[1] == ";":
+                        toks.append(cur.eat(";"))
+                    break
+            elif w == ";" and depth_p == 0 and depth_b == 0 and depth_c == 0:
+                break
+
+        parts = []
+        for idx, t in enumerate(toks):
+            w = t[1]
+            if idx > 0:
+                prev = toks[idx - 1][1]
+                if prev not in ("(", "[", "&", "*") and w not in (";", ",", ")", "]", "++", "--"):
+                    parts.append(" ")
+            parts.append(w)
+        return "".join(parts)
+
+    def _execute_innate_node(self, lexer_name: str, node: ParseNode, env: Dict[str, Any], scope: Scope):
+        sentence_to_lexer = {
+            "expr_statement": "expr",
+            "code_if": "if",
+            "code_while": "while",
+            "code_for": "for",
+            "code_block": "block",
+            "code_call": "call",
+            "code_return": "return",
+            "code_asm": "_asm",
+            "var_declaration": "decl",
+            "cfunction_definition": "func_def",
+        }
+        lexer_name = sentence_to_lexer.get(lexer_name, lexer_name)
+        self._op(f"  innate_node({lexer_name}) text={node.text!r}")
+        if lexer_name == "decl":
+            vtype = node.fields["var_type"].text
+            vname = node.fields["var_name"].text
+            init_val = 0
+            if "init" in node.fields:
+                init_val = self._eval_innate_expr(node.fields["init"], env)
+            env[vname] = self._alloc_storage(vtype, vname, init_val)
+            return
+
+        if lexer_name == "expr":
+            expr_node = node.fields.get("expr", node)
+            raw_e = expr_node.text.strip()
+            m_arr = re.match(r"^(int|char|float|bool)\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]$", raw_e)
+            if m_arr:
+                env[m_arr.group(2)] = self._alloc_array(m_arr.group(1), m_arr.group(2), int(m_arr.group(3)))
+                return
+            m_ptr = re.match(r"^(int|char|float|bool)\s*\*\s*([A-Za-z_]\w*)(?:\s*=\s*(.+))?$", raw_e)
+            if m_ptr:
+                init_val = self._eval_expr(lex(m_ptr.group(3)), env) if m_ptr.group(3) else 0
+                env[m_ptr.group(2)] = self._alloc_storage("int", m_ptr.group(2), init_val)
+                return
+            m_decl = re.match(r"^(int|char|float|bool)\s+([A-Za-z_]\w*)(?:\s*=\s*(.+))?$", raw_e)
+            if m_decl:
+                vtype, vname, rhs_str = m_decl.group(1), m_decl.group(2), m_decl.group(3)
+                init_val = self._eval_expr(lex(rhs_str), env) if rhs_str else 0
+                env[vname] = self._alloc_storage(vtype, vname, init_val)
+                return
+            self._eval_innate_expr(expr_node, env)
+            return
+
+        if lexer_name == "block":
+            # In `projcpp/lexicals.t`, `code_block` has unnamed repeating `control_statement.. statements`,
+            # so `GrammarEngine` stores matched `control_statement` nodes in `node.children` (not `node.fields`)!
+            stmts = node.fields.get("statements") or node.children or []
+            if not isinstance(stmts, list):
+                stmts = [stmts]
+            for ctrl_stmt in stmts:
+                if not isinstance(ctrl_stmt, ParseNode):
+                    continue
+                if ctrl_stmt.rule_name == "control_statement" and ctrl_stmt.children:
+                    inner = ctrl_stmt.children[0]
+                    self._execute_innate_node(inner.rule_name, inner, env, scope)
+                elif ctrl_stmt.rule_name in ("decl", "expr", "block", "if", "while", "for", "_asm", "call"):
+                    self._execute_innate_node(ctrl_stmt.rule_name, ctrl_stmt, env, scope)
+            return
+
+        if lexer_name == "if":
+            cond_val = self._eval_innate_expr(node.fields["cond"], env)
+            if cond_val:
+                self._execute_innate_node("block", node.fields["then_branch"], env, scope)
+            elif "else_branch" in node.fields:
+                self._execute_innate_node("block", node.fields["else_branch"], env, scope)
+            return
+
+        if lexer_name == "while":
+            guard = 0
+            cond_text = node.fields["cond"].text
+            while self._eval_innate_expr(node.fields["cond"], env):
+                guard += 1
+                if self.trace:
+                    x = env.get("x")
+                    xval = x.fields.get("val") if hasattr(x, "fields") else x
+                    print(f"  [TRACE] while ({cond_text}) iteration {guard} x={xval}", flush=True)
+                if guard > 10000:
+                    raise RuntimeError(f"Infinite loop in while ({cond_text})")
+                self._execute_innate_node("block", node.fields["body"], env, scope)
+            if self.trace:
+                print(f"  [TRACE] while ({cond_text}) done after {guard}", flush=True)
+            return
+
+        if lexer_name == "for":
+            if "init" in node.fields:
+                init_text = node.fields["init"].text.strip().rstrip(";").strip()
+                if init_text:
+                    m_decl = re.match(r"^(int|char|float|bool)\s+([A-Za-z_]\w*)(?:\s*=\s*(.+))?$", init_text)
+                    if m_decl:
+                        vtype, vname, rhs_str = m_decl.group(1), m_decl.group(2), m_decl.group(3)
+                        init_val = self._eval_expr(lex(rhs_str), env) if rhs_str else 0
+                        env[vname] = self._alloc_storage(vtype, vname, init_val)
+                    else:
+                        self._eval_innate_expr(node.fields["init"], env)
+            guard = 0
+            cond_node = node.fields.get("cond")
+            while not cond_node or self._eval_innate_expr(cond_node, env):
+                guard += 1
+                if guard > 10000:
+                    raise RuntimeError("Infinite loop in C++ for")
+                try:
+                    self._execute_innate_node("block", node.fields["body"], env, scope)
+                except ContinueSignal:
+                    pass
+                except BreakSignal:
+                    break
+                if "step" in node.fields:
+                    self._eval_innate_expr(node.fields["step"], env)
+            return
+
+        if lexer_name == "_asm":
+            asm_body = node.fields.get("body", node)
+            self._builtin_execute_asm(asm_body, env)
+            return
+
+        if lexer_name == "func_def":
+            ret_type = node.fields["ret_type"].text
+            fname = node.fields["func_name"].text
+            param_toks = lex(node.fields["params"].text)[1:-1]
+            parsed_params: List[Tuple[str, str]] = []
+            for grp in self._split_args(param_toks):
+                words = [t[1] for t in grp if t[0] == "word"]
+                if len(words) >= 2:
+                    parsed_params.append((words[0], words[-1]))
+            self.cpp_funcs[fname] = (ret_type, parsed_params, node.fields["body"])
+            self._op(f"  register_cpp_func {ret_type} {fname}({parsed_params})")
+            return
+
+        if lexer_name == "return":
+            val = self._eval_innate_expr(node.fields["expr"], env) if "expr" in node.fields else None
+            self._op(f"  innate_return {val}")
+            raise ReturnSignal(val)
+
+        if lexer_name == "call":
+            fname = node.fields["func_name"].text
+            arg_toks = lex(node.fields["args"].text)[1:-1]
+            arg_groups = self._split_args(arg_toks)
+            self._invoke_callable(fname, arg_groups, env)
+            return
+
+    def _eval_innate_expr(self, expr_node: ParseNode, env: Dict[str, Any]) -> Any:
+        raw_tokens = lex(expr_node.text)
+        if not raw_tokens:
+            return 0
+        if len(raw_tokens) == 2 and raw_tokens[0][0] == "word" and raw_tokens[1][1] in ("++", "--"):
+            vname = raw_tokens[0][1]
+            delta = 1 if raw_tokens[1][1] == "++" else -1
+            cur_v = self._unwrap_scalar(env.get(vname)) or 0
+            new_v = cur_v + delta
+            target = env.get(vname)
+            if isinstance(target, TInstance) and "val" in target.fields:
+                target.set("val", new_v)
+                self._sync_to_memory(target)
+            else:
+                env[vname] = new_v
+            self._op(f"  innate_incdec {vname}{raw_tokens[1][1]} -> {new_v}")
+            return cur_v
+
+        compound_ops = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}
+        for idx, t in enumerate(raw_tokens):
+            if t[1] in compound_ops and idx > 0:
+                lhs_name = raw_tokens[idx - 1][1]
+                rhs_val = self._unwrap_scalar(self._eval_expr(raw_tokens[idx + 1:], env)) or 0
+                cur_v = self._unwrap_scalar(env.get(lhs_name)) or 0
+                new_v = compound_ops[t[1]](cur_v, rhs_val)
+                if t[1] == "/=" and isinstance(cur_v, int) and isinstance(rhs_val, int):
+                    new_v = int(new_v)
+                target = env.get(lhs_name)
+                if isinstance(target, TInstance) and "val" in target.fields:
+                    target.set("val", new_v)
+                    self._sync_to_memory(target)
+                else:
+                    env[lhs_name] = new_v
+                self._op(f"  innate_compound {lhs_name} {t[1]} {rhs_val} -> {new_v}")
+                return new_v
+
+        for idx, t in enumerate(raw_tokens):
+            if t[1] == "=" and idx > 0:
+                lhs_toks = raw_tokens[:idx]
+                rhs_val = self._eval_expr(raw_tokens[idx + 1:], env)
+                if lhs_toks[0][1] == "*" and len(lhs_toks) >= 2:
+                    addr = self._unwrap_scalar(env.get(lhs_toks[1][1])) or 0
+                    self.memory[addr:addr + 4] = int(rhs_val).to_bytes(4, "little", signed=True)
+                    for inst in env.values():
+                        if isinstance(inst, TInstance) and inst.fields.get("addr") == addr:
+                            self._sync_from_memory(inst)
+                    self._op(f"  innate_ptr_assign *{lhs_toks[1][1]} = {rhs_val}")
+                    return rhs_val
+                if len(lhs_toks) >= 4 and lhs_toks[0][0] == "word" and lhs_toks[1][1] == "[" and lhs_toks[-1][1] == "]":
+                    arr = env.get(lhs_toks[0][1])
+                    index = int(self._unwrap_scalar(self._eval_expr(lhs_toks[2:-1], env)))
+                    if isinstance(arr, TInstance) and "elem_size" in arr.fields:
+                        esz = arr.fields["elem_size"]
+                        offset = arr.fields["addr"] + index * esz
+                        self.memory[offset:offset + esz] = int(rhs_val).to_bytes(esz, "little", signed=True)
+                        self._op(f"  innate_arr_assign {lhs_toks[0][1]}[{index}] = {rhs_val}")
+                    return rhs_val
+                lhs_name = lhs_toks[-1][1]
+                target = env.get(lhs_name)
+                if isinstance(target, TInstance) and "val" in target.fields:
+                    target.set("val", rhs_val)
+                    self._sync_to_memory(target)
+                else:
+                    env[lhs_name] = rhs_val
+                self._op(f"  innate_assign {lhs_name} = {rhs_val}")
+                return rhs_val
+        res = self._eval_expr(raw_tokens, env)
+        return res if res is not None else 0
+
+    def _eval_innate_primary(self, prim_node: ParseNode, env: Dict[str, Any]) -> Any:
+        txt = prim_node.text.strip()
+        if txt.startswith("&"):
+            vname = txt[1:].strip()
+            inst = env.get(vname)
+            return inst.fields.get("addr", 0) if isinstance(inst, TInstance) else 0
+        if txt.startswith("*"):
+            vname = txt[1:].strip()
+            addr = self._unwrap_scalar(env.get(vname)) or 0
+            return int.from_bytes(self.memory[addr:addr + 4], "little", signed=True)
+        if txt.startswith("'") and txt.endswith("'") and len(txt) >= 3:
+            return ord(txt[1])
+        try:
+            return float(txt) if "." in txt else int(txt)
+        except ValueError:
+            pass
+        if txt in env:
+            val = self._unwrap_scalar(env[txt])
+            return val if val is not None else 0
+        return 0
+
+    # --- Expression & Predicate Evaluator ---
+    def _assign_lhs(self, lhs_toks: List[tuple], val: Any, env: Dict[str, Any]):
+        names = [t[1] for t in lhs_toks if t[0] == "word"]
+        if len(names) == 1:
+            target = env.get(names[0])
+            if isinstance(target, TRef):
+                target.write(val)
+            elif isinstance(target, TInstance) and "val" in target.fields:
+                target.set("val", val)
+                self._sync_to_memory(target)
+            else:
+                env[names[0]] = val
+        elif len(names) > 1:
+            obj = self._deref(env.get(names[0]))
+            for attr in names[1:-1]:
+                if isinstance(obj, TInstance):
+                    obj = self._deref(obj.get(attr))
+            if isinstance(obj, TInstance):
+                obj.set(names[-1], val)
+
+    def _eval_expr(self, tokens: List[tuple], env: Dict[str, Any]) -> Any:
+        if not tokens:
+            return None
+
+        if tokens[0][1] == "{" and tokens[-1][1] == "}":
+            depth = 0
+            wrapped = True
+            for idx, t in enumerate(tokens):
+                if t[1] == "{":
+                    depth += 1
+                elif t[1] == "}":
+                    depth -= 1
+                if depth == 0 and idx < len(tokens) - 1:
+                    wrapped = False
+                    break
+            if wrapped:
+                elem_groups = self._split_args(tokens[1:-1])
+                return [self._eval_expr(g, env) for g in elem_groups if g]
+
+        if tokens[0][1] == "(" and tokens[-1][1] == ")":
+            depth = 0
+            wrapped = True
+            for idx, t in enumerate(tokens):
+                if t[1] == "(":
+                    depth += 1
+                elif t[1] == ")":
+                    depth -= 1
+                if depth == 0 and idx < len(tokens) - 1:
+                    wrapped = False
+                    break
+            if wrapped:
+                return self._eval_expr(tokens[1:-1], env)
+
+        for op_str, fn in (("||", lambda a, b: bool(a) or bool(b)), ("&&", lambda a, b: bool(a) and bool(b))):
+            depth = 0
+            for idx, t in enumerate(tokens):
+                if t[1] in ("(", "[", "{"):
+                    depth += 1
+                elif t[1] in (")", "]", "}"):
+                    depth -= 1
+                elif depth == 0 and t[1] == op_str:
+                    return fn(self._eval_expr(tokens[:idx], env), self._eval_expr(tokens[idx + 1:], env))
+
+        cmp_ops = {
+            "==": operator.eq, "!=": operator.ne,
+            "<": operator.lt, ">": operator.gt,
+            "<=": operator.le, ">=": operator.ge,
+        }
+        depth = 0
+        for idx, t in enumerate(tokens):
+            if t[1] in ("(", "[", "{"):
+                depth += 1
+            elif t[1] in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0 and t[1] in cmp_ops and idx > 0:
+                lhs = self._unwrap_scalar(self._eval_expr(tokens[:idx], env))
+                rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
+                if lhs is None or rhs is None:
+                    return False
+                return cmp_ops[t[1]](lhs, rhs)
+
+        add_ops = {"+": operator.add, "-": operator.sub}
+        depth = 0
+        for idx in range(len(tokens) - 1, 0, -1):
+            t = tokens[idx]
+            if t[1] in (")", "]", "}"):
+                depth += 1
+            elif t[1] in ("(", "[", "{"):
+                depth -= 1
+            elif depth == 0 and t[1] in add_ops:
+                lhs = self._unwrap_scalar(self._eval_expr(tokens[:idx], env))
+                rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
+                if not isinstance(lhs, (int, float)) or not isinstance(rhs, (int, float)):
+                    return None
+                return add_ops[t[1]](lhs, rhs)
+
+        mul_ops = {"*": operator.mul, "/": operator.truediv, "%": operator.mod}
+        depth = 0
+        for idx in range(len(tokens) - 1, 0, -1):
+            t = tokens[idx]
+            if t[1] in (")", "]", "}"):
+                depth += 1
+            elif t[1] in ("(", "[", "{"):
+                depth -= 1
+            elif depth == 0 and t[1] in mul_ops:
+                lhs = self._unwrap_scalar(self._eval_expr(tokens[:idx], env))
+                rhs = self._unwrap_scalar(self._eval_expr(tokens[idx + 1:], env))
+                if not isinstance(lhs, (int, float)) or not isinstance(rhs, (int, float)):
+                    return None
+                return mul_ops[t[1]](lhs, rhs)
+
+        if len(tokens) >= 5 and tokens[0][0] == "word" and tokens[1][1] == "::" and tokens[2][0] == "word" and tokens[3][1] == "(" and tokens[-1][1] == ")":
+            full_name = f"{tokens[0][1]}::{tokens[2][1]}"
+            arg_groups = self._split_args(tokens[4:-1])
+            return self._invoke_callable(full_name, arg_groups, env)
+
+        if tokens[0][0] == "word" and len(tokens) >= 3 and tokens[1][1] == "(" and tokens[-1][1] == ")":
+            fname = tokens[0][1]
+            arg_groups = self._split_args(tokens[2:-1])
+            return self._invoke_callable(fname, arg_groups, env)
+
+        if tokens[0][1] == "&" and len(tokens) >= 2 and tokens[1][0] == "word":
+            inst = env.get(tokens[1][1])
+            if not isinstance(inst, TInstance):
+                return 0
+            base = inst.fields.get("addr", 0)
+            if len(tokens) >= 5 and tokens[2][1] == "[" and tokens[-1][1] == "]" and "elem_size" in inst.fields:
+                idx = int(self._unwrap_scalar(self._eval_expr(tokens[3:-1], env)))
+                return base + idx * inst.fields["elem_size"]
+            return base
+
+        if tokens[0][1] == "*" and len(tokens) == 2 and tokens[1][0] == "word":
+            addr = self._unwrap_scalar(env.get(tokens[1][1])) or 0
+            if 0 <= addr + 4 <= len(self.memory):
+                return int.from_bytes(self.memory[addr:addr + 4], "little", signed=True)
+            return 0
+
+        if len(tokens) >= 4 and tokens[0][0] == "word" and tokens[1][1] == "[" and tokens[-1][1] == "]":
+            arr = env.get(tokens[0][1])
+            if isinstance(arr, TInstance) and "elem_size" in arr.fields:
+                raw_idx = self._unwrap_scalar(self._eval_expr(tokens[2:-1], env))
+                if isinstance(raw_idx, int):
+                    esz = arr.fields["elem_size"]
+                    offset = arr.fields["addr"] + raw_idx * esz
+                    return int.from_bytes(self.memory[offset:offset + esz], "little", signed=True)
+            return None
+
+        t0 = tokens[0]
+        if t0[0] == "number":
+            return float(t0[1]) if "." in t0[1] else int(t0[1])
+        if t0[0] == "string":
+            return t0[1][1:-1]
+        if t0[1] == "true":
+            return True
+        if t0[1] == "false":
+            return False
+
+        if t0[0] == "word":
+            w0 = t0[1]
+            if w0 in env:
+                cur_val = self._deref(env[w0])
+            else:
+                for emembers in self.enums.values():
+                    if w0 in emembers:
+                        return w0
+                for cdef in self.callables.values():
+                    if w0 in cdef.enum_values:
+                        return w0
+                cur_val = None
+            idx = 1
+            while idx + 1 < len(tokens) and tokens[idx][1] == ".":
+                attr = tokens[idx + 1][1]
+                if isinstance(cur_val, TInstance):
+                    cur_val = self._deref(cur_val.get(attr))
+                elif isinstance(cur_val, ParseNode):
+                    cur_val = cur_val.fields.get(attr)
+                idx += 2
+            return cur_val
+
+        return None
+
+    def _split_args(self, tokens: List[tuple]) -> List[List[tuple]]:
+        if not tokens:
+            return []
+        groups, cur, depth = [], [], 0
+        for t in tokens:
+            if t[1] in ("(", "[", "{"):
+                depth += 1
+            elif t[1] in (")", "]", "}"):
+                depth -= 1
+            if t[1] == "," and depth == 0:
+                groups.append(cur)
+                cur = []
+            else:
+                cur.append(t)
+        groups.append(cur)
+        return groups
+
+    def _invoke_callable(self, name: str, arg_groups: List[List[tuple]], env: Dict[str, Any]) -> Any:
+        self._op(f"call {name}(...)")
+        if name in self.builtins:
+            evaled_args = [self._eval_arg(g, env) for g in arg_groups]
+            return self.builtins[name](*evaled_args)
+
+        if name in self.cpp_funcs:
+            ret_type, params, body_obj = self.cpp_funcs[name]
+            local_env = dict(self.globals)
+            for idx, (ptype, pname) in enumerate(params):
+                arg_val = self._unwrap_scalar(self._eval_expr(arg_groups[idx], env)) if idx < len(arg_groups) else 0
+                local_env[pname] = self._alloc_storage(ptype, pname, arg_val)
+            try:
+                if isinstance(body_obj, ParseNode):
+                    self._execute_innate_node("block", body_obj, local_env, self.project.scope)
+                else:
+                    self._exec_block(body_obj, local_env, self.project.scope)
+            except ReturnSignal as ret:
+                return self._unwrap_scalar(ret.value)
+            return None
+
+        cdef = self.callables.get(name)
+        if not cdef:
+            return None
+
+        local_env = dict(self.globals)
+        for idx, (ptype, pname, is_out) in enumerate(cdef.params):
+            if not pname:
+                continue
+            if idx < len(arg_groups):
+                local_env[pname] = self._eval_arg(arg_groups[idx], env, as_ref=True)
+            else:
+                local_env[pname] = self._instantiate(ptype, pname)
+
+        try:
+            self._exec_block(cdef.body_tokens, local_env, cdef.scope)
+        except ReturnSignal as ret:
+            if cdef.kind == "info":
+                if cdef.enum_values:
+                    return ret.value == cdef.enum_values[0] or ret.value is True
+                return bool(ret.value)
+            return ret.value
+
+        for triggered in self.causal_links.get(name, []):
+            self._invoke_callable(triggered, [], env)
+
+        return None
+
+    def _eval_arg(self, arg_toks: List[tuple], env: Dict[str, Any], as_ref: bool = False) -> Any:
+        if len(arg_toks) == 1 and arg_toks[0][0] == "word" and arg_toks[0][1] in env:
+            vname = arg_toks[0][1]
+            val = env[vname]
+            if as_ref and isinstance(val, TInstance):
+                return TRef(env, vname)
+            return val
+        return self._eval_expr(arg_toks, env)
