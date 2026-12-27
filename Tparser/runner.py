@@ -162,6 +162,7 @@ class TMIRunner:
         self.executed_files: Set[str] = set()
         self.file_envs: Dict[str, TInstance] = {}
         self.lexer_bodies: Dict[str, CallableDef] = {}
+        self.lexer_rules: Dict[str, Any] = {}
         self.causal_links: Dict[str, List[str]] = {}
         self.memory = bytearray(0x10000)
         self.next_addr = 0x1000
@@ -183,6 +184,12 @@ class TMIRunner:
 
     def _unwrap_scalar(self, val: Any) -> Any:
         val = self._deref(val)
+        if isinstance(val, ParseNode):
+            txt = val.text.strip()
+            try:
+                return float(txt) if "." in txt else int(txt)
+            except ValueError:
+                return txt
         if isinstance(val, TInstance):
             if val.type_name in ("int", "char", "float", "bool", "string", "func_ptr") and "val" in val.fields:
                 return val.fields["val"]
@@ -279,6 +286,13 @@ class TMIRunner:
             "pop": lambda lst, idx=-1: (self._deref(lst).pop(int(self._unwrap_scalar(idx))) if isinstance(self._deref(lst), list) else None),
             "keys": lambda d: (list(self._deref(d).keys()) if isinstance(self._deref(d), dict) else []),
             "has_key": lambda d, k: (self._unwrap_scalar(k) in self._deref(d) if isinstance(self._deref(d), dict) else False),
+            "node_rule": lambda n: (self._deref(n).rule_name if isinstance(self._deref(n), ParseNode) else ""),
+            "node_text": lambda n: (self._deref(n).text if isinstance(self._deref(n), ParseNode) else str(self._unwrap_scalar(n) or "")),
+            "node_children": lambda n: (list(self._deref(n).children) if isinstance(self._deref(n), ParseNode) else []),
+            "node_fields": lambda n: (list(self._deref(n).fields.keys()) if isinstance(self._deref(n), ParseNode) else []),
+            "has_field": lambda n, k: (str(self._unwrap_scalar(k)) in self._deref(n).fields if isinstance(self._deref(n), ParseNode) else False),
+            "get_field": lambda n, k: (self._deref(n).fields.get(str(self._unwrap_scalar(k))) if isinstance(self._deref(n), ParseNode) else None),
+            "typeof": self._builtin_typeof,
             "execute_asm": self._builtin_execute_asm,
             "Asm_processor::execute_asm": self._builtin_execute_asm,
             "fire_event": self.trigger_event,
@@ -289,6 +303,27 @@ class TMIRunner:
         text = str(self._unwrap_scalar(msg))
         self.stdout.append(text)
         print(text, flush=True)
+
+    def _builtin_typeof(self, val: Any) -> str:
+        v = self._deref(val)
+        if isinstance(v, TInstance):
+            return v.type_name
+        if isinstance(v, ParseNode):
+            return f"ParseNode:{v.rule_name}"
+        if isinstance(v, bool):
+            return "bool"
+        if isinstance(v, int):
+            return "int"
+        if isinstance(v, float):
+            return "float"
+        if isinstance(v, str):
+            return "string"
+        if isinstance(v, list):
+            return "list"
+        if isinstance(v, dict):
+            return "dict"
+        return "void"
+
 
     def _builtin_file_write(self, path: Any, content: Any) -> int:
         p = str(self._unwrap_scalar(path) or "")
@@ -416,6 +451,7 @@ class TMIRunner:
     # --- Public Execution API ---
     def run(self):
         for fc in self.files:
+            self._collect_grammar_rules(fc.scope)
             if fc.name.startswith("stdlib"):
                 continue
             self._index_file(fc)
@@ -431,6 +467,49 @@ class TMIRunner:
             self._invoke_callable(triggered, arg_toks, self.globals)
 
     # --- Pass 3: Indexing Declarations & Bodies ---
+    def _collect_grammar_rules(self, scope: Scope, seen: Optional[Set[int]] = None):
+        seen = seen or set()
+        if id(scope) in seen:
+            return
+        seen.add(id(scope))
+        for name, entry in scope.members.items():
+            if isinstance(entry, tuple) and entry[0] == "lexical-rule" and entry[1].kind == "lexer":
+                self.lexer_rules[name] = (entry[1], scope)
+            elif isinstance(entry, tuple) and isinstance(entry[1], Scope):
+                self._collect_grammar_rules(entry[1], seen)
+
+    def _invoke_lexer(self, name: str, arg_groups: List[List[tuple]], env: Dict[str, Any]) -> Any:
+        rule_entry = self.lexer_rules.get(name)
+        if not rule_entry:
+            return None
+        grule, gscope = rule_entry
+        raw_input = str(self._unwrap_scalar(self._eval_expr(arg_groups[0], env)) or "") if arg_groups else ""
+        ok, pnode = GrammarEngine(gscope).parse_with_lexer(grule, raw_input, require_full_match=True)
+        if not ok or not pnode:
+            return None
+        cdef = self.lexer_bodies.get(name) or next(
+            (v for k, v in self.lexer_bodies.items() if k.endswith(f"::{name}")), None
+        )
+        if cdef and cdef.body_tokens:
+            local_env = dict(self.globals)
+            local_env.update(env)
+            if cdef.params:
+                for _, p_alias, _ in cdef.params:
+                    if p_alias:
+                        local_env[p_alias] = pnode
+                # Also bind the actual variable name when written as `lexer f(sentence rule_type var_name)`
+                if len(grule.params) >= 1 and grule.params[0][1]:
+                    local_env[grule.params[0][1]] = pnode
+            saved_reader = self.reader
+            self.reader = None
+            try:
+                self._exec_block(cdef.body_tokens, local_env, cdef.scope)
+            except ReturnSignal as ret:
+                return self._unwrap_scalar(ret.value)
+            finally:
+                self.reader = saved_reader
+        return pnode
+
     def _index_file(self, fc):
         cur = TokenCursor(lex(fc.source), fc.source)
         while not cur.at_end():
@@ -618,6 +697,9 @@ class TMIRunner:
                 if cur.peek()[1] in ("&", "*"):
                     cur.eat()
                 pname = cur.eat()[1] if cur.peek()[0] == "word" else None
+                if ptype in ("sentence", "lexphrase", "lexunion") and cur.peek()[0] == "word":
+                    ptype = pname
+                    pname = cur.eat()[1]
                 params.append((ptype, pname, is_out))
             else:
                 cur.eat()
@@ -857,6 +939,8 @@ class TMIRunner:
             if cur.peek()[1] == ";":
                 cur.eat(";")
                 continue
+            if cur.peek()[1] == "#":
+                cur.eat("#")
             self._exec_statement(cur, env, scope)
 
     def _exec_statement(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope):
@@ -885,7 +969,7 @@ class TMIRunner:
         if self.reader and self._try_dispatch_reader_lexer(cur, env, scope):
             return
 
-        if tok[0] == "word" and (w in self.classes or w in ("int", "char", "float", "bool")) and cur.peek(1)[0] == "word":
+        if tok[0] == "word" and (w in self.classes or w in ("int", "char", "float", "bool", "string")) and cur.peek(1)[0] == "word":
             tname = cur.eat()[1]
             vname = cur.eat()[1]
             init_val = 0
@@ -894,7 +978,7 @@ class TMIRunner:
                 init_val = self._eval_expr(cur.collect_until((";",)), env)
             if cur.peek()[1] == ";":
                 cur.eat(";")
-            env[vname] = self._alloc_storage(tname, vname, init_val) if tname in ("int", "char", "float", "bool") else self._instantiate(tname, vname)
+            env[vname] = self._alloc_storage(tname, vname, self._unwrap_scalar(init_val)) if tname in ("int", "char", "float", "bool", "string") else self._instantiate(tname, vname)
             return
 
         if w == "if":
@@ -1504,6 +1588,21 @@ class TMIRunner:
         return "".join(parts)
 
     def _execute_innate_node(self, lexer_name: str, node: ParseNode, env: Dict[str, Any], scope: Scope):
+        if self.reader and self.reader != "Cpp_processor":
+            cdef = self.lexer_bodies.get(f"{self.reader}::{lexer_name}") or self.lexer_bodies.get(lexer_name)
+            if cdef and cdef.body_tokens:
+                local_env = dict(self.globals)
+                local_env.update(env)
+                if cdef.params and cdef.params[0][1]:
+                    local_env[cdef.params[0][1]] = node
+                saved_r = self.reader
+                self.reader = None
+                try:
+                    self._exec_block(cdef.body_tokens, local_env, cdef.scope)
+                finally:
+                    self.reader = saved_r
+                return
+
         sentence_to_lexer = {
             "expr_statement": "expr",
             "code_if": "if",
@@ -1909,6 +2008,9 @@ class TMIRunner:
                     return int(res)
                 return res
 
+        if len(tokens) >= 5 and tokens[0][1] == "lex" and tokens[1][1] == "." and tokens[2][0] == "word" and tokens[3][1] == "(" and tokens[-1][1] == ")":
+            return self._invoke_lexer(tokens[2][1], self._split_args(tokens[4:-1]), env)
+
         if len(tokens) >= 5 and tokens[0][0] == "word" and tokens[1][1] == "::" and tokens[2][0] == "word" and tokens[3][1] == "(" and tokens[-1][1] == ")":
             full_name = f"{tokens[0][1]}::{tokens[2][1]}"
             arg_groups = self._split_args(tokens[4:-1])
@@ -1939,11 +2041,14 @@ class TMIRunner:
 
         if tokens[0][0] == "word" and len(tokens) >= 3 and tokens[1][1] == "(" and tokens[-1][1] == ")":
             fname = tokens[0][1]
+            arg_groups = self._split_args(tokens[2:-1])
+            r_ent = self.lexer_rules.get(fname)
+            if r_ent and not r_ent[0].implicit and fname not in env and fname not in self.builtins:
+                return self._invoke_lexer(fname, arg_groups, env)
             if fname in env:
                 ptr_val = self._unwrap_scalar(env.get(fname))
                 if isinstance(ptr_val, str) and ptr_val:
                     fname = ptr_val
-            arg_groups = self._split_args(tokens[2:-1])
             return self._invoke_callable(fname, arg_groups, env)
 
         if tokens[0][1] == "new" and len(tokens) >= 2 and tokens[1][0] == "word":

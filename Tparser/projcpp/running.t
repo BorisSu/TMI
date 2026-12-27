@@ -481,3 +481,112 @@ delete heap_v;
 # say(vec_eq);
 # say("Destructor call count after delete heap_v (expected 1):");
 # say(destroyed_count);
+
+int lex_captured = 0;
+_reader := Programmer;
+
+// 23. Test User-Defined Language T `lexer` Execution (`lex.<name>` & Direct Visible Call)
+# say("example 23");
+using lexicals;
+sentence kv_pair {
+    lexicals.identifier key;
+    ":";
+    lexicals.int_literal val;
+};
+lexer parse_kv(sentence kv_pair item) {
+    # lex_captured = item.val;
+    # say(item.key);
+};
+
+# lex.parse_kv("score:88");
+# parse_kv("bonus:12");
+# say("Captured lexer value (expected 12):");
+# say(lex_captured);
+
+_reader := Cpp_processor;
+int calc_reg = 0;
+_reader := Programmer;
+
+// 24. Test Custom Communicator (`Calc_processor`) Mid-File Context Switching
+# say("example 24");
+communicator Calc_processor;
+
+Calc_processor::{
+    using lexicals;
+    sentence add_cmd {
+        "ADD";
+        lexicals.blanks;
+        lexicals.int_literal a;
+        ",";
+        lexicals.blanks;
+        lexicals.int_literal b;
+        ";";
+    };
+    sentence mul_cmd {
+        "MUL";
+        lexicals.blanks;
+        lexicals.int_literal a;
+        ",";
+        lexicals.blanks;
+        lexicals.int_literal b;
+        ";";
+    };
+    lexer implicit run_add(sentence add_cmd cmd) {
+        # calc_reg = cmd.a + cmd.b;
+    };
+    lexer implicit run_mul(sentence mul_cmd cmd) {
+        # calc_reg = cmd.a * cmd.b;
+    };
+};
+
+_reader := Calc_processor;
+ADD 15, 27;
+_reader := Programmer;
+# say("Calc_processor ADD 15, 27 (expected 42):");
+# say(calc_reg);
+
+_reader := Calc_processor;
+MUL 6, 7;
+_reader := Programmer;
+# say("Calc_processor MUL 6, 7 (expected 42):");
+# say(calc_reg);
+
+_reader := Cpp_processor;
+string emitted_asm = "";
+int arg_count = 0;
+
+_reader := Programmer;
+
+// 25. Test ParseNode & typeof Reflection for Semantic AST Translation
+# say("example 25");
+proc lower_node_to_asm(entity ast_node) {
+    string rname = node_rule(ast_node);
+    if (rname == "add_cmd") {
+        emitted_asm = "MOV EAX, " + node_text(get_field(ast_node, "a")) + "; ADD EAX, " + node_text(get_field(ast_node, "b")) + ";";
+        arg_count = len(node_children(ast_node));
+    }
+    if (rname == "mul_cmd") {
+        emitted_asm = "MOV EAX, " + node_text(get_field(ast_node, "a")) + "; IMUL EAX, " + node_text(get_field(ast_node, "b")) + ";";
+    }
+};
+
+communicator AsmEmitter_processor;
+AsmEmitter_processor::{
+    using lexicals;
+    using Calc_processor;
+    lexer implicit emit_add(sentence add_cmd cmd) {
+        # lower_node_to_asm(cmd);
+    };
+    lexer implicit emit_mul(sentence mul_cmd cmd) {
+        # lower_node_to_asm(cmd);
+    };
+};
+
+_reader := AsmEmitter_processor;
+_writer := Asm_processor;
+ADD 10, 32;
+_reader := Programmer;
+# say("Lowered x86 asm (expected MOV EAX, 10; ADD EAX, 32;):");
+# say(emitted_asm);
+# say("AST child count (expected 7):");
+# say(arg_count);

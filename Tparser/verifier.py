@@ -236,12 +236,48 @@ class VerifierMixin:
                     self.eat(";")
                 continue
 
-            if self.active_reader == "Cpp_processor" and w not in ("#", "^", "}"):
-                comm_scope = self.file.project.communicators.get("Cpp_processor")
-                has_cpp_lexers = isinstance(comm_scope, Scope) and any(
+            if self.active_reader and self.active_reader != "Programmer" and w not in ("#", "^", "}"):
+                comm_scope = self.file.project.communicators.get(self.active_reader)
+                has_comm_lexers = isinstance(comm_scope, Scope) and any(
                     isinstance(v, tuple) and v[0] == "lexical-rule" for v in comm_scope.members.values()
                 )
-                if has_cpp_lexers:
+                if has_comm_lexers and self.active_reader != "Cpp_processor":
+                    start_tok = self.peek()
+                    stmt_toks = []
+                    d_p = d_b = d_c = 0
+                    saw_b = False
+                    while not self.at_end():
+                        tk = self.eat()
+                        stmt_toks.append(tk)
+                        if tk[1] == "(": d_p += 1
+                        elif tk[1] == ")": d_p -= 1
+                        elif tk[1] == "[": d_b += 1
+                        elif tk[1] == "]": d_b -= 1
+                        elif tk[1] == "{": d_c += 1; saw_b = True
+                        elif tk[1] == "}":
+                            d_c -= 1
+                            if saw_b and d_c == 0 and d_p == 0:
+                                if not self.at_end() and self.peek()[1] == ";":
+                                    stmt_toks.append(self.eat(";"))
+                                break
+                        elif tk[1] == ";" and d_p == 0 and d_b == 0 and d_c == 0:
+                            break
+                    raw_s = " ".join(t[1] for t in stmt_toks if t[1] != ";").strip() + (";" if stmt_toks and stmt_toks[-1][1] == ";" else "")
+                    eng = GrammarEngine(comm_scope)
+                    lname, pnode = eng.try_implicit_lexers(raw_s)
+                    if not lname and stmt_toks:
+                        fw = stmt_toks[0][1]
+                        _, le = comm_scope.resolve(fw)
+                        if le and le[0] == "lexical-rule" and le[1].kind == "lexer":
+                            ok, pnode = eng.parse_with_lexer(le[1], raw_s, require_full_match=True)
+                            if ok:
+                                lname = fw
+                    if lname and pnode:
+                        self.info.append(("comm-lexer", f"{self.active_reader}::{lname}", "OK"))
+                    else:
+                        self.err(f'{self.active_reader}: unrecognized sentence "{raw_s}"', start_tok)
+                    continue
+                if has_comm_lexers and self.active_reader == "Cpp_processor":
                     if w == "_asm":
                         self.eat("_asm")
                         if self.peek()[1] == "{":

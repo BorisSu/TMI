@@ -65,6 +65,13 @@ def test_projcpp_runtime():
         "25",
         "1",
         "1",
+        "score",
+        "bonus",
+        "12",
+        "42",
+        "42",
+        "MOV EAX, 10; ADD EAX, 32;",
+        "7",
     ]
     lines = [line.strip() for line in out.splitlines()]
     pos = 0

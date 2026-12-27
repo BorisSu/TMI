@@ -823,6 +823,9 @@ class ModuleParser(VerifierMixin):
             ):
                 self.eat()
             pname = self.eat()[1] if (self.peek()[0] == "word" and self.peek()[1] not in (",", ")")) else None
+            if tname in ("sentence", "lexphrase", "lexunion") and self.peek()[0] == "word" and self.peek()[1] not in (",", ")"):
+                tname = pname
+                pname = self.eat()[1]
             if self.peek()[1] in ("...", ".."):
                 self.eat()
             if tname:
