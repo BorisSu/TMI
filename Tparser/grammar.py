@@ -7,7 +7,9 @@ LEXICAL_KEYWORDS = {'sentence', 'lexphrase', 'lexunion', 'lexer', 'typedef'}
 BUILTIN_LEXICAL_ATOMS = {
     'void', 'character', 'letter', 'digit', 'blank',
     'sentence', 'lexphrase', 'lexunion', 'lexer',
-    'udnumber', 'ddigit', 'bit', 'int', 'float', 'string', 'char', 'number'
+    'udnumber', 'ddigit', 'bit', 'int', 'float', 'string', 'char', 'number',
+    'int_literal', 'float_literal', 'char_literal', 'string_literal',
+    'to_rparen', 'to_rbrace', 'to_semicolon', 'to_lbrace'
 }
 
 # Whitespace & comments allowed automatically between elements of a `sentence` (Spec 2.18, p. 23)

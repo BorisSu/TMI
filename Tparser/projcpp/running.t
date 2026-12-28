@@ -499,7 +499,7 @@ lexer parse_kv(sentence kv_pair item) {
 };
 
 # lex.parse_kv("score:88");
-# parse_kv("bonus:12");
+# lex.parse_kv("bonus:12");
 # say("Captured lexer value (expected 12):");
 # say(lex_captured);
 
@@ -620,6 +620,7 @@ PyEmitter_processor::{
     };
 };
 
+string synthesized_py;
 # synthesized_py = translate("ADD 15, 27; MUL 6, 7;", "Calc_processor", "PyEmitter_processor");
 # say("Synthesized Python from Calc_processor semantics:");
 # say(synthesized_py);
@@ -652,6 +653,7 @@ my_box.{
 };
 
 # compute_area(my_box.w, my_box.h, t_out_sum);
+int t_causal_res;
 # t_causal_res = double_val(21);
 # say("Native T out parameter area 6*7 (expected 42):");
 # say(t_out_sum);
@@ -669,6 +671,7 @@ using pythonProcessor;
 _reader := Cpp_processor;
 string py_src = "def calc_total(a, b):\n    return a * b + 10\nres = calc_total(4, 8)\nprint(res)\n";
 _reader := Programmer;
+string py_to_t_code;
 # py_to_t_code = translate(py_src, "Python_processor", "TEmitter_processor");
 # say("Synthesized Language T from Python:");
 # say(py_to_t_code);
@@ -697,6 +700,7 @@ CppEmitter_processor::{
     };
 };
 
+string py_to_cpp_code;
 # py_to_cpp_code = translate(py_src, "Python_processor", "CppEmitter_processor");
 # say("Synthesized C++ from the same Python source:");
 # say(py_to_cpp_code);

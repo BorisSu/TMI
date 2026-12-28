@@ -1,7 +1,7 @@
 from scopes import Scope
 from grammar import GrammarEngine, LEXICAL_KEYWORDS
 from lexer import lex as tokenize_t, normalize_lexical_stream
-from module_constants import OPERATOR_PROC_NAMES, BUILTIN_KEYWORDS, ASTNode
+from module_constants import OPERATOR_PROC_NAMES, BUILTIN_KEYWORDS, BUILTIN_RUNTIME_PROCS, ASTNode
 
 
 class VerifierMixin:
@@ -142,7 +142,7 @@ class VerifierMixin:
                 self.file.reader_scope = comm
                 self.warnings = [
                     w for w in self.warnings
-                    if not w[2].startswith(f"_reader := {self.file.reader}: unknown communicator")
+                    if not (": unknown communicator" in w[2] and w[2].split(":= ")[1].split(":")[0] in self.file.project.communicators)
                 ]
                 self.info.append(("reader", self.file.reader, "known communicator"))
 
@@ -175,6 +175,32 @@ class VerifierMixin:
                 self.eat()
                 tok = self.peek()
                 w = tok[1]
+                if is_imperative and w in ("if", "while", "for", "switch", "try"):
+                    self.eat()
+                    if self.peek()[1] == "(":
+                        self.skip_balanced("(", ")")
+                    if self.peek()[1] == "{":
+                        self.skip_balanced("{", "}")
+                    if self.peek()[1] == "else":
+                        self.eat("else")
+                        if self.peek()[1] == "{":
+                            self.skip_balanced("{", "}")
+                    if self.peek()[1] == ";":
+                        self.eat(";")
+                    continue
+                if is_imperative and tok[0] == "word" and self.is_type_name(tok[1], self.cur_scope) and self.peek(1)[0] == "word" and self.peek(2)[1] in ("=", ";"):
+                    tname = self.eat()[1]
+                    vname = self.eat()[1]
+                    self.cur_scope.members.setdefault(vname, ("instance", tname))
+                    self.skip_to((";",))
+                    if self.peek()[1] == ";":
+                        self.eat(";")
+                    continue
+                if is_imperative and tok[0] == "word" and self.cur_scope.resolve(tok[1])[0] is not None and self.peek(1)[1] in ("=", "+=", "-=", "*=", "/="):
+                    self.skip_to((";",))
+                    if self.peek()[1] == ";":
+                        self.eat(";")
+                    continue
 
             if not self.is_word_like(tok):
                 if w == "}" and self.peek(1)[1] == "@":
@@ -732,7 +758,13 @@ class VerifierMixin:
                     args.append((None, tok))
                 got_arg = False
             elif (tok[0] in ("word", "number", "string", "char") or tok[1] == "@") and depth == 1 and not got_arg:
-                args.append((tok[1], tok))
+                val_str = tok[1]
+                if tok[0] == "word":
+                    while self.peek(1)[1] == "." and self.peek(2)[0] == "word":
+                        self.eat()
+                        self.eat(".")
+                        val_str += "." + self.peek()[1]
+                args.append((val_str, tok))
                 got_arg = True
             self.eat()
         return args
@@ -745,7 +777,7 @@ class VerifierMixin:
             actuals = [(self.eat()[1], self.t[self.i - 1])] if (not self.at_end() and self.peek()[1] not in (";", ",", ")", "]", "}", "@")) else []
 
         if not s:
-            if name in ("say", "printf"):
+            if name in BUILTIN_RUNTIME_PROCS:
                 self.info.append(("builtin-call", f"{name}(...)", "OK"))
             else:
                 self.warn(f"{name}: called but not declared", name_tok)
@@ -811,6 +843,9 @@ class VerifierMixin:
             self.err(f"#{name}: imperative call requires all {len(formals)} parameters", name_tok)
             return
         for idx, (val, tok) in enumerate(actuals):
+            if is_imperative and val is not None and tok[0] == "word" and val not in BUILTIN_KEYWORDS and "." not in val:
+                if self.cur_scope.resolve(val)[0] is None:
+                    self.warn(f'"{val}" used as argument to "{name}" but not declared', tok)
             if val is not None and not self.is_compatible_type(self.infer_type(val), formals[idx][0]):
                 self.err(f"{name}: arg {idx + 1} type {self.infer_type(val)} vs formal {formals[idx][0]}", tok)
 

@@ -84,6 +84,17 @@ BUILTIN_T_LEXERS = {
 }
 
 
+BUILTIN_RUNTIME_PROCS = {
+    "say", "printf", "visible", "say_list_in", "move_all_in", "remove_from_play",
+    "sum_weights", "breaking_strain", "translate", "file_read", "file_write",
+    "file_append", "file_delete", "file_exists", "has_arg", "eval_t", "run_process",
+    "py_lower_expr", "count_sub", "list_index", "list_diff", "replace", "escape_nl",
+    "split", "contains", "substr", "strlen", "len", "append", "pop", "keys", "has_key",
+    "node_rule", "node_text", "node_children", "node_fields", "has_field", "get_field",
+    "typeof", "fire_event", "list", "dict",
+}
+
+
 class ASTNode:
     def __init__(self, kind, name=None, line=None, col=None, **attrs):
         self.kind = kind

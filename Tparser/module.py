@@ -192,6 +192,25 @@ class ModuleParser(VerifierMixin):
     def infer_type(self, value):
         if value is None:
             return None
+        if "." in value and not value.replace(".", "", 1).isdigit() and not value.startswith(('"', "'", "“", "‘")):
+            parts = value.split(".")
+            hs, hentry = self.cur_scope.resolve(parts[0])
+            if hs and hentry and hentry[0] in ("instance", "field", "anon-param"):
+                _, cls_entry = self.cur_scope.resolve(hentry[1])
+                if cls_entry and isinstance(cls_entry[1], Scope):
+                    cur_cls = cls_entry[1]
+                    leaf_type = None
+                    for p in parts[1:]:
+                        fs, fentry = cur_cls.resolve(p)
+                        if not fs:
+                            return None
+                        leaf_type = fentry[1] if fentry[0] in ("instance", "field") else None
+                        if leaf_type:
+                            _, sub_cls = self.cur_scope.resolve(leaf_type)
+                            if sub_cls and isinstance(sub_cls[1], Scope):
+                                cur_cls = sub_cls[1]
+                    if leaf_type:
+                        return leaf_type
         s, kind = self.cur_scope.resolve(value)
         if s and kind[0] in ("instance", "anon-param"):
             return kind[1]

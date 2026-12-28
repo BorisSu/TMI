@@ -179,10 +179,60 @@ def test_generated_python_to_t_file():
             if os.path.exists("_generated_regression.t"):
                 os.remove("_generated_regression.t")
 
+
+def test_python_api_direct_call():
+    from tmi_api import TSession
+    sess = TSession("projcpp")
+    sess.load_code("""
+_reader := Cpp_processor;
+int check_transfer(int amount, int src_balance, int from_A, int b_to_d, int same_sender) {
+    if (amount > 50) { return 0; }
+    if (from_A == 1 && amount > 30) { return 0; }
+    if (b_to_d == 1 && amount > 25) { return 0; }
+    if (src_balance - amount < 1) { return 0; }
+    if (same_sender == 1) { return 0; }
+    return 1;
+}
+_reader := Programmer;
+proc compute_with_out(int x, int y, out int sum_out) {
+    sum_out = x + y;
+    => x * y;
+};
+""")
+    # Direct Python -> C++/T calls with bool/int arguments
+    assert sess.call("check_transfer", 20, 100, False, False, False) == 1
+    assert sess.call("check_transfer", 35, 100, True, False, False) == 0
+    assert sess.call("check_transfer", 20, 15, False, False, False) == 0
+
+    # Bidirectional `out` parameter + return value
+    prod, outs = sess.call("compute_with_out", 6, 7, 0)
+    assert prod == 42 and outs[2] == 13, f"Unexpected out call result: {prod}, {outs}"
+
+    # Gate 1 AST verification (`sess.verify`)
+    sess.load_code("""
+class Client : entity [];
+Client alice, bob;
+proc supervise_transfer(Client src, Client dst, int amount);
+""")
+    ok_res = sess.verify("#supervise_transfer(alice, bob, 20);")
+    assert not ok_res.errors and not ok_res.warnings, f"Unexpected Gate 1 errors: {ok_res}"
+    assert len(ok_res.ast) == 1 and ok_res.ast[0].kind == "Call" and ok_res.ast[0].name == "supervise_transfer"
+    assert ok_res.ast[0].attrs["args"] == ["alice", "bob", "20"]
+
+    bad_user = sess.verify("#supervise_transfer(mallory_fake, bob, 20);")
+    assert bad_user.errors or bad_user.warnings, "Expected diagnostic for undeclared client"
+
+    bad_type = sess.verify('#supervise_transfer(alice, bob, "twenty");')
+    assert bad_type.errors, "Expected type error for string amount"
+
+    print("[PASS] Direct in-process Python <-> Language T API (tmi_api.TSession)!")
+
+
 if __name__ == "__main__":
     test_projcpp_runtime()
     test_projcpp_static()
     test_translation_examples()
     test_proj1_diagnostics()
     test_generated_python_to_t_file()
+    test_python_api_direct_call()
     print("\nALL REGRESSION TESTS PASSED!")
