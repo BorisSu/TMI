@@ -6,9 +6,9 @@ To align a model, we need some way to optimize its weights so that it does not s
 _reader := Reader;
 _writer := Writer;
 
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 // 1. Dictionary: Classes, Attributes & Predicates
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 class Human : entity;
 class Weight : entity;
 class Interaction : entity;
@@ -28,15 +28,15 @@ class Model : entity
 ];
 
 class Approach : entity;
-
-
 class Problem : event;
 
 // Adjectives & relations (Spec 2.11)
 info {dangerous, safe} (event action);
 info {careful, superficial} (event analysis);
+info {essentially} (event action);
 info {current, alternative} (Approach a);
 info {need} (Human.. agents, event goal);
+info {source_of} (event cause_ev, Problem p);
 
 // Procedures (Verbs)
 proc align(Model &m);
@@ -48,9 +48,9 @@ proc rely(Human.. agents, entity means);
 proc analyze(Weight.. &w, Interaction.. &interactions);
 proc Communicator::call(entity target, string label);
 
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 // 2. Domain Instances
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 Human.. we;
 Human human;
 
@@ -60,9 +60,9 @@ human_control.{ owner = human; };
 Model model;
 Problem oversight_problem;
 
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 // 3. Translation (Indicative Discourse)
-// ----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 
 /*
 Sentence 1:
@@ -70,12 +70,16 @@ Sentence 1:
 not subvert human control and act dangerously."
 */
 event align_goal := align(model);
+align_goal@[ possible ];
+
 event subversion_ev := subvert(model, human_control);
+subversion_ev@[ possible ];
+
 event dangerous_act := act(model);
-dangerous_act@[ dangerous ];
+dangerous_act@[ dangerous; possible ];
 
 event weight_optimization := optimize(model.weights);
-weight_optimization@[ purpose(align_goal); without(subversion_ev); without(dangerous_act) ];
+weight_optimization@[ possible; purpose(align_goal); without(subversion_ev); without(dangerous_act) ];
 need(we, weight_optimization);
 
 /*
@@ -88,13 +92,12 @@ current(current_technique);
 
 Observation.. io_observations;
 InputOutputBehavior beh := model.behavior;
-observe(beh, io_observations);
+event io_observation_ev := observe(beh, io_observations);
+io_observation_ev@[ possible ];
 
 event current_reliance := rely(we, io_observations);
-current_reliance@[ is; with(current_technique); purpose(weight_optimization) ];
-
-// Causal link: relying on I/O observations causes the oversight problem
-current_reliance() => cause(oversight_problem);
+current_reliance@[ is; essentially; with(current_technique); purpose(weight_optimization) ];
+source_of(current_reliance, oversight_problem);
 
 /*
 Sentence 3:
@@ -103,7 +106,7 @@ analyzing the weights and how they interact."
 */
 Interaction.. weight_interactions;
 event weight_analysis := analyze(model.weights, weight_interactions);
-weight_analysis@[ careful ];
+weight_analysis@[ careful; possible ];
 
 class Alternative : Approach
 [
@@ -112,6 +115,7 @@ class Alternative : Approach
 
 Alternative alt_approach;
 alternative(alt_approach);
+alt_approach@[ possible ];
 weight_analysis@[ in_principle; possible; with(alt_approach) ];
 
 /*
@@ -119,7 +123,7 @@ Sentence 4:
 "I will call approaches that rely primarily on this sort of analysis 'ambitious'."
 */
 event primary_reliance := rely(we, weight_analysis);
-primary_reliance@[ primarily ];
+primary_reliance@[ primarily; possible ];
 
 class Ambitious : Approach
 [
@@ -128,11 +132,10 @@ class Ambitious : Approach
 
 I::call(Ambitious, "ambitious")@[ will ];
 
-
 /*
-back translation
-To align a model, we need a way to optimize its weights so that the model neither subverts human control nor acts dangerously.
-Currently, using a current technique, we rely on observations of the model's input-output behavior to achieve that weight optimization—and this reliance causes the oversight problem.
-In principle, there could be an alternative approach involving a careful analysis of the model's weights and their interactions.
-Approaches that rely primarily on this kind of weight analysis are what I will call "ambitious".
+Blind back-translation:
+To align a model, we need a way to optimize its weights for the purpose of aligning the model, without subverting human control and without acting dangerously.
+Currently, using a current technique, we essentially rely on observations of the model's input-output behavior to achieve weight optimization, and this reliance is the source of the oversight problem.
+In principle, there could be an alternative approach involving a careful analysis of the weights and how they interact.
+Approaches that rely primarily on this sort of weight analysis are what I will call "ambitious".
 */

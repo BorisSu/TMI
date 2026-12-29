@@ -20,7 +20,7 @@ There are two theories of relativity: general relativity relates to gravity and 
 
 Other applications of relativity in theoretical physics include navigation, timekeeping and signal processing. It also provides insights for the growing discipline of relativistic metrology.
 
-"Until the invention of atomic clocks, lasers and global satellite navigation systems, the only practical application of relativity was nuclear energy, a specialized and controversial area of work. Now there are many more fields in which to apply it, including electronic and electrical engineering."
+"Until the invention of atomic clocks, lasers and global satellite navigation systems, the only practical application of relativity was nuclear energy, a specialized and controversial area of work. Now there are many more fields in which to apply it, including electronic and electrical engineering.
 
 "For the first time, we can now get engineers and non-physicists to learn the theory of relativity because we can demonstrate how it is applied in modern engineered systems," he says of the "FOG" experiments.
 
@@ -34,9 +34,9 @@ The new Flinders gyroscope coursework enables engineering and other students to 
 Drake says the Flinders gyroscope also offers a hands-on way to demonstrate the "Sagnac effect," a relativistic effect that must be accounted for to achieve precise timing in a GPS-denied environment.
 */
 
-// ============================================================================
+// =============================================================================
 // 1. Core Ontology: Entities, Devices, Concepts, People, Institutions & Events
-// ============================================================================
+// =============================================================================
 class Entity : entity;
 class Object : Entity;
 class Medium : Object;
@@ -105,7 +105,11 @@ class Person : Entity
     string title;
 ];
 class Physicist : Person;
-class MathematicalPhysicist : Physicist;
+class MathematicalPhysicist : Physicist
+[
+    string full_name;
+    string title;
+];
 class NonPhysicist : Person;
 class Engineer : Person;
 class Student : Person;
@@ -116,7 +120,10 @@ class Institution : Entity
 [
     string name;
 ];
-class University : Institution;
+class University : Institution
+[
+    string name;
+];
 class College : Institution;
 class Campus : Place;
 class Journal : Entity
@@ -140,9 +147,9 @@ class Experiment : Process;
 class Operation : Process;
 class Transformation : Process;
 
-// ============================================================================
+// =============================================================================
 // 2. Predicates (info routines) & Operations (proc declarations)
-// ============================================================================
+// =============================================================================
 info {desktop, classroom_type, specially_designed, new, old_fashioned} (Gyroscope g);
 info {complex, fundamental, practical, specialized, controversial, constant, relativistic} (Concept c);
 info {modern, advanced, robust, accurate, engineered} (System s);
@@ -217,15 +224,14 @@ proc study(Person.. learners, Concept.. topics);
 proc offer(Object provider, Concept benefit);
 proc achieve(Entity actor, Quantity goal);
 
-// ============================================================================
+// =============================================================================
 // 3. Domain Instances
-// ============================================================================
+// =============================================================================
 Person albert_einstein;
 albert_einstein.{ full_name = "Albert Einstein"; };
 
 MathematicalPhysicist samuel_drake;
-// name set via affiliation
-samuel_drake.{ };
+samuel_drake.{ full_name = "Samuel Drake"; title = "Professor"; };
 
 University flinders_university;
 flinders_university.{ name = "Flinders University"; };
@@ -275,9 +281,9 @@ EngineeringStudent.. flinders_engineering_students;
 affiliated_with(flinders_engineering_students, flinders_university);
 Student.. other_students;
 
-// ============================================================================
+// =============================================================================
 // 4. Discourse Translation (Indicative)
-// ============================================================================
+// =============================================================================
 
 // --- Headline & Lead ---
 event bringing_ev := bring(desktop_fog, special_relativity, engineering_classroom);
@@ -323,6 +329,7 @@ Object something;
 Direction pointing_dir;
 point(something, pointing_dir);
 event det_dir := determine(modern_guidance_systems, pointing_dir);
+det_dir@[ possible ];
 used_for(gyroscopes, det_dir);
 
 // --- Development & IEEE Access Publication ---
@@ -370,8 +377,9 @@ Speed rapid_speed;
 rapid(rapid_speed);
 
 event consider_rapid := consider(samuel_drake, rapid_objects);
+consider_rapid@[ possible ];
 event account_sr := account_for(samuel_drake, special_relativity);
-account_sr@[ necessary ];
+account_sr@[ necessary; possible ];
 consider_rapid() => account_sr();
 
 GyroscopeDesign gyro_design;
@@ -393,6 +401,7 @@ authored_by(einstein_vel_formula, albert_einstein);
 Learning classroom_learning;
 
 event formula_works := work_proc(einstein_vel_formula);
+formula_works@[ possible ];
 event see_formula := see(flinders_engineering_students, formula_works);
 see_formula@[ possible ];
 
@@ -425,7 +434,6 @@ System.. gnss_systems;
 global_satellite_navigation(gnss_systems);
 
 Field nuclear_energy;
-// nuclear_energy applied as field
 specialized(nuclear_energy);
 controversial(nuclear_energy);
 only(nuclear_energy);
@@ -441,6 +449,7 @@ in_place(electronic_eng, modern_fields);
 in_place(electrical_eng, modern_fields);
 
 event inventions_ev := invent(flinders_team, atomic_clocks);
+inventions_ev@[ was ];
 event apply_modern := apply_theory(samuel_drake, special_relativity, modern_fields);
 apply_modern@[ is; possible ];
 inventions_ev() => apply_modern();
@@ -459,6 +468,7 @@ Experiment.. fog_experiments;
 denoted_by(fog_experiments, "FOG");
 
 event demo_applied := demonstrate(flinders_team, modern_engineered_systems);
+demo_applied@[ possible ];
 event learn_relativity := get_to_learn(samuel_drake, engineers, special_relativity);
 event learn_non_phys := get_to_learn(samuel_drake, non_physicists, special_relativity);
 learn_relativity@[ is; possible; for_first_time; due_to(demo_applied) ];
@@ -546,9 +556,9 @@ Timing precise_timing;
 precise(precise_timing);
 
 event achieve_timing := achieve(desktop_fog, precise_timing);
-achieve_timing@[ in_place(achieve_timing, gps_denied_env) ];
+achieve_timing@[ possible; in_place(achieve_timing, gps_denied_env) ];
 event account_sagnac := account_for(desktop_fog, sagnac_effect);
-account_sagnac@[ necessary ];
+account_sagnac@[ necessary; possible ];
 account_sagnac() => achieve_timing();
 
 Demonstration sagnac_demo;

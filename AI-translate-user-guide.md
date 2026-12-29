@@ -224,6 +224,10 @@ Do not omit either. Both are required for later comparison and verification.
 36. **Bind all preconditions and mandatory co-actions on conditional overrides.**  
     Whenever an override (`open_spillway`, `authorize_immediate_access`) occurs under emergency conditions, explicitly encode its triggering scenario (`in_scenario`), purpose (`for_purpose`), and co-executed accountability actions (`log_for_audit`, `escalate_to_human`).
 
+**37. Do not assert conditional clauses as unconditional facts**\
+When the source text introduces a condition (`"When X occurs..."`, `"If X happens..."`), bind the condition as an event with `@[ possible ]` and link it to the consequent via `condition_ev() => consequent_ev();`. Never emit a bare predicate assertion (`X_holds(target);`) outside a conditional block, as Language T reads bare statements as unconditional indicative facts.
+
+
 
 
 
