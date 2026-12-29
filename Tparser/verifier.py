@@ -869,8 +869,12 @@ class VerifierMixin:
                 s, kind = cls_scope.resolve(tok[1])
                 val = self.peek(2)[1]
                 if s and kind[0] == "field":
-                    if not self.is_compatible_type(self.infer_type(val), kind[1]):
-                        self.err(f"{tok[1]}: value type {self.infer_type(val)} vs field type {kind[1]}", tok)
+                    rhs_tok = self.peek(2)
+                    inferred = self.infer_type(val)
+                    if rhs_tok[0] == "word" and val not in ("true", "false") and self.cur_scope.resolve(val)[0] is None:
+                        self.err(f'"{val}" used in field assignment but not declared', rhs_tok)
+                    elif not self.is_compatible_type(inferred, kind[1]):
+                        self.err(f"{tok[1]}: value type {inferred} vs field type {kind[1]}", tok)
                     else:
                         self.info.append(("app-set", f"{tok[1]} = {val}", "OK"))
                 else:

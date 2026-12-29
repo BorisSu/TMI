@@ -1,8 +1,8 @@
+/*
+Original:
+The temperature at which water boils depends on pressure. At standard atmospheric pressure water boils at 100 degrees Celsius. When pressure is reduced, water can boil at room temperature. This happens because the vapor pressure of the liquid equals the surrounding pressure at a lower temperature.
+*/
 
-// Original:
-// The temperature at which water boils depends on pressure. At standard atmospheric pressure water boils at 100 degrees Celsius. When pressure is reduced, water can boil at room temperature. This happens because the vapor pressure of the liquid equals the surrounding pressure at a lower temperature.
-
-// Language T (correct variant):
 communicator ScienceAuthority;
 communicator Reader;
 
@@ -70,12 +70,10 @@ standard_boil @ at_temperature(temp_100_celsius);
 
 // When pressure is reduced, water can boil at room temperature.
 event pressure_drop := reduce(surroundings.surrounding_pressure);
-reduced(surroundings.surrounding_pressure);
+pressure_drop@[ possible ];
 
 event room_boil := boil(water);
-room_boil @ possible;
-room_boil @ at_temperature(room_temperature);
-room_boil @ at_pressure(surroundings.surrounding_pressure);
+room_boil@[ possible; at_temperature(room_temperature); at_pressure(surroundings.surrounding_pressure) ];
 pressure_drop() => room_boil();
 
 // This happens because the vapor pressure of the liquid equals the surrounding pressure at a lower temperature.
@@ -88,10 +86,13 @@ proc vapor_equilibrium(Liquid liq, Environment env)
 };
 
 event equilibrium := vapor_equilibrium(water, surroundings);
+equilibrium@[ possible ];
 equilibrium() => room_boil();
 
-// Back-translation:
-// The temperature at which water boils depends on the surrounding pressure.
-// At standard atmospheric pressure, water boils at a temperature of 100 degrees Celsius.
-// When the surrounding pressure is reduced, water can boil at room temperature.
-// This happens because the vapor pressure of the liquid equals the surrounding pressure, which occurs at a lower temperature.
+/*
+Blind back-translation:
+The temperature at which water boils depends on the surrounding pressure.
+At standard atmospheric pressure, water boils at a temperature of 100 degrees Celsius.
+When the surrounding pressure is reduced, water can boil at room temperature and at the surrounding pressure.
+This happens because the vapor pressure of the liquid equals the surrounding pressure, which occurs at a lower temperature.
+*/
