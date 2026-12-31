@@ -97,22 +97,15 @@ class ModuleParser(VerifierMixin):
                     self.i += 1
                     return
             self.i += 1
-        self.err(f"unbalanced {open_tok}...{close_tok}")
+        if open_tok != "<":
+            self.err(f"unbalanced {open_tok}...{close_tok}")
 
     def read_dot_path(self):
-        """Consume a.b.c (including hyphenated names like indie-language) and return list of segment names."""
-        head = self.eat()[1]
-        while self.peek()[1] == "-" and self.peek(1)[0] == "word":
-            self.eat("-")
-            head += "-" + self.eat()[1]
-        parts = [head]
+        """Consume a.b.c and return list of segment names."""
+        parts = [self.eat()[1]]
         while self.peek()[1] == "." and self.peek(1)[0] == "word":
             self.eat(".")
-            seg = self.eat()[1]
-            while self.peek()[1] == "-" and self.peek(1)[0] == "word":
-                self.eat("-")
-                seg += "-" + self.eat()[1]
-            parts.append(seg)
+            parts.append(self.eat()[1])
         return parts
 
     def is_word_like(self, tok):
@@ -169,48 +162,17 @@ class ModuleParser(VerifierMixin):
     def is_compatible_type(self, actual, formal):
         if compatible(actual, formal):
             return True
-        if not actual or not formal:
-            return False
-        _, actual_entry = self.cur_scope.resolve(actual)
-        _, formal_entry = self.cur_scope.resolve(formal)
-        if not (actual_entry and formal_entry and isinstance(actual_entry[1], Scope)):
-            return False
-        # Walk the inheritance chain of the actual type
-        seen = set()
-        def inherits(scope, depth=0):
-            if scope is None or depth > 20 or id(scope) in seen:
-                return False
-            seen.add(id(scope))
-            if scope is formal_entry[1]:
-                return True
-            for base in getattr(scope, "visible_scopes", []):
-                if isinstance(base, Scope) and inherits(base, depth + 1):
+        if actual and formal:
+            _, entry = self.cur_scope.resolve(actual)
+            if entry and isinstance(entry[1], Scope):
+                _, formal_entry = self.cur_scope.resolve(formal)
+                if formal_entry and formal_entry[1] in entry[1].visible_scopes:
                     return True
-            return False
-        return inherits(actual_entry[1])
+        return False
 
     def infer_type(self, value):
         if value is None:
             return None
-        if "." in value and not value.replace(".", "", 1).isdigit() and not value.startswith(('"', "'", "“", "‘")):
-            parts = value.split(".")
-            hs, hentry = self.cur_scope.resolve(parts[0])
-            if hs and hentry and hentry[0] in ("instance", "field", "anon-param"):
-                _, cls_entry = self.cur_scope.resolve(hentry[1])
-                if cls_entry and isinstance(cls_entry[1], Scope):
-                    cur_cls = cls_entry[1]
-                    leaf_type = None
-                    for p in parts[1:]:
-                        fs, fentry = cur_cls.resolve(p)
-                        if not fs:
-                            return None
-                        leaf_type = fentry[1] if fentry[0] in ("instance", "field") else None
-                        if leaf_type:
-                            _, sub_cls = self.cur_scope.resolve(leaf_type)
-                            if sub_cls and isinstance(sub_cls[1], Scope):
-                                cur_cls = sub_cls[1]
-                    if leaf_type:
-                        return leaf_type
         s, kind = self.cur_scope.resolve(value)
         if s and kind[0] in ("instance", "anon-param"):
             return kind[1]
@@ -250,8 +212,9 @@ class ModuleParser(VerifierMixin):
             if stop_tok and kw == stop_tok:
                 break
 
-            # Reject bare name[ ... ] (must be name@[ ... ] for use) in Language T mode
-            if tok[0] == "word" and self.peek(1)[1] == "[" and getattr(self.file, "reader", None) != "Cpp_processor":
+            # Reject bare name[ ... ] (must be name@[ ... ] for use).
+            # C++ reader uses name[i] for indexing; do not flag it there.
+            if tok[0] == "word" and self.peek(1)[1] == "[" and self.file.reader != "Cpp_processor":
                 self.err(f'{kw}[ ... ] is declaration syntax; use {kw}@[ ... ] for associations', tok)
                 self.skip_to((";",))
                 if self.peek()[1] == ";":
@@ -358,7 +321,9 @@ class ModuleParser(VerifierMixin):
                 if self.peek(0)[0] == "word":
                     tname = self.peek()[1]
                     offset = 1
-                    if self.peek(offset)[1] in ("&", "*", "**") and self.peek(offset + 1)[0] == "word":
+                    if self.peek(offset)[1] == "&" or (
+                        self.peek(offset)[1] in ("*", "**") and self.has_postfix_op(tname, self.peek(offset)[1], scope)
+                    ):
                         offset += 1
                     if self.peek(offset)[0] == "word" and self.is_type_name(tname, scope):
                         self.eat()
@@ -480,6 +445,10 @@ class ModuleParser(VerifierMixin):
             return
         tok = self.peek()
         path = self.read_dot_path()
+        # hyphen allowed only in file/module names
+        while self.peek()[1] == "-" and self.peek(1)[0] == "word":
+            self.eat("-")
+            path[-1] = path[-1] + "-" + self.eat()[1]
         s, entry = parent_scope.resolve_path(path)
         if s and entry[0] in ("file", "namespace", "communicator") and isinstance(entry[1], Scope):
             if entry[1] not in parent_scope.visible_scopes:
@@ -842,9 +811,6 @@ class ModuleParser(VerifierMixin):
             ):
                 self.eat()
             pname = self.eat()[1] if (self.peek()[0] == "word" and self.peek()[1] not in (",", ")")) else None
-            if tname in ("sentence", "lexphrase", "lexunion") and self.peek()[0] == "word" and self.peek()[1] not in (",", ")"):
-                tname = pname
-                pname = self.eat()[1]
             if self.peek()[1] in ("...", ".."):
                 self.eat()
             if tname:

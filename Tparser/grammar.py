@@ -7,9 +7,7 @@ LEXICAL_KEYWORDS = {'sentence', 'lexphrase', 'lexunion', 'lexer', 'typedef'}
 BUILTIN_LEXICAL_ATOMS = {
     'void', 'character', 'letter', 'digit', 'blank',
     'sentence', 'lexphrase', 'lexunion', 'lexer',
-    'udnumber', 'ddigit', 'bit', 'int', 'float', 'string', 'char', 'number',
-    'int_literal', 'float_literal', 'char_literal', 'string_literal',
-    'to_rparen', 'to_rbrace', 'to_semicolon', 'to_lbrace'
+    'udnumber', 'ddigit', 'bit', 'int', 'float', 'string', 'char', 'number'
 }
 
 # Whitespace & comments allowed automatically between elements of a `sentence` (Spec 2.18, p. 23)
@@ -231,6 +229,9 @@ class GrammarParser:
                 ref = item.value
                 if ref in BUILTIN_LEXICAL_ATOMS or self.p.is_type_name(ref, scope):
                     continue
+                # sentence-level atoms and "to_<delim>" (match up to closing delimiter)
+                if ref in ("identifier", "string_literal", "int_literal", "float_literal", "char_literal") or ref.startswith("to_"):
+                    continue
                 s, entry = scope.resolve_path(ref.split('.')) if '.' in ref else scope.resolve(ref)
                 if not s or entry[0] not in ('lexical-rule', 'class', 'enum', 'struct', 'union'):
                     self.p.err(f'unknown lexical element "{ref}" in "{owner_name}"', item.tok)
@@ -396,7 +397,7 @@ class GrammarEngine:
             target_type = param_name
 
         # Normalize whitespace/comments to single blank ' ' per lexical word rules
-        norm_text = input_text if lexer_rule.name.startswith('sem_') else normalize_lexical_stream(input_text)[0]
+        norm_text, _ = normalize_lexical_stream(input_text)
 
         start_pos = self._skip_ws(norm_text, 0)
         ok, next_pos, node = self._match_ref(target_type, norm_text, start_pos)
@@ -544,28 +545,6 @@ class GrammarEngine:
                  return True, pos + len(val), ParseNode('char_literal', val)
              self._record_fail(pos, 'char_literal')
              return False, pos, None
-
-        if ref_name in ('to_rparen', 'to_rbrace', 'to_semicolon', 'to_lbrace'):
-            stop_ch = {'to_rparen': ')', 'to_rbrace': '}', 'to_semicolon': ';', 'to_lbrace': '{'}[ref_name]
-            j, d_p, d_b, d_c = pos, 0, 0, 0
-            while j < len(text):
-                c = text[j]
-                if c in ('"', "'"):
-                    q_pat = r'"(?:\\.|[^"\n])*"' if c == '"' else r"'(?:\\.|[^'\n])*'"
-                    qm = re.match(q_pat, text[j:])
-                    if qm:
-                        j += len(qm.group(0))
-                        continue
-                if d_p == 0 and d_b == 0 and d_c == 0 and c == stop_ch:
-                    break
-                if c == '(': d_p += 1
-                elif c == ')': d_p -= 1
-                elif c == '[': d_b += 1
-                elif c == ']': d_b -= 1
-                elif c == '{': d_c += 1
-                elif c == '}': d_c -= 1
-                j += 1
-            return True, j, ParseNode(ref_name, text[pos:j])
 
         if ref_name == 'string_literal':
              m = re.match(r'(?:"(?:\\.|[^"])*"|“(?:\\.|[^”])*”)', text[pos:])

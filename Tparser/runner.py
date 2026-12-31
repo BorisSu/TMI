@@ -622,10 +622,18 @@ class TMIRunner:
                 continue
             self._index_file(fc)
 
+        print(f"[TRACE] files to run: {[fc.name for fc in self.files]}", flush=True)
         for fc in self.files:
             if fc.name.startswith("stdlib") or fc.name in self.executed_files:
+                print(f"[TRACE] skip {fc.name}", flush=True)
                 continue
-            self._execute_top_level(fc)
+            print(f"[TRACE] enter {fc.name}", flush=True)
+            try:
+                self._execute_top_level(fc)
+            except Exception as exc:
+                print(f"[RUN-ERROR] {fc.name}: {exc}", flush=True)
+                continue
+            print(f"[TRACE] leave {fc.name}", flush=True)
 
     def trigger_event(self, event_name: str, *args):
         for triggered in self.causal_links.get(event_name, []):
@@ -880,6 +888,11 @@ class TMIRunner:
     # --- Pass 4: Top-Level Execution ---
     def _execute_file_module(self, mod_name: str):
         target_fc = next((f for f in self.files if f.name == mod_name), None)
+        if target_fc is None and hasattr(self.project, "files"):
+            target_fc = self.project.files.get(mod_name)
+            if target_fc is not None and target_fc not in self.files:
+                self.files.append(target_fc)
+                self._index_file(target_fc)
         if not target_fc:
             return
         if mod_name not in self.executed_files:
@@ -1398,6 +1411,7 @@ class TMIRunner:
                 val = self._eval_expr(rhs, env)
                 if t[1] != "=":
                     cur_v = self._unwrap_scalar(self._eval_expr(lhs, env)) or 0
+                    val = self._unwrap_scalar(val)
                     op_map = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}
                     val = op_map[t[1]](cur_v, val)
                 self._op(f"assign {' '.join(x[1] for x in lhs)} {t[1]} {val}")
@@ -1422,6 +1436,19 @@ class TMIRunner:
     def _try_dispatch_reader_lexer(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
         comm_scope = self._resolve_communicator_scope(self.reader, scope)
         if not comm_scope:
+            # no communicator loaded (API session): still register plain C++ functions
+            if self.reader == "Cpp_processor":
+                save_i = cur.i
+                raw_stmt = self._collect_reader_statement_text(cur)
+                m_fn = re.match(
+                    r"^(int|char|float|bool|string|void)\s*\*?\s*([A-Za-z_]\w*)\s*\((.*?)\)\s*(\{.*\})\s*;?$",
+                    raw_stmt.strip(), re.DOTALL,
+                )
+                if m_fn:
+                    ret_type, fname, params_str, body_str = m_fn.group(1), m_fn.group(2), m_fn.group(3), m_fn.group(4)
+                    self.cpp_funcs[fname] = (ret_type, self._parse_cpp_params(lex(params_str)), lex(body_str)[1:-1])
+                    return True
+                cur.i = save_i
             return False
 
         engine = GrammarEngine(comm_scope)

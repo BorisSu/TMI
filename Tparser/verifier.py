@@ -1,7 +1,7 @@
 from scopes import Scope
 from grammar import GrammarEngine, LEXICAL_KEYWORDS
 from lexer import lex as tokenize_t, normalize_lexical_stream
-from module_constants import OPERATOR_PROC_NAMES, BUILTIN_KEYWORDS, BUILTIN_RUNTIME_PROCS, ASTNode
+from module_constants import OPERATOR_PROC_NAMES, BUILTIN_KEYWORDS, ASTNode
 
 
 class VerifierMixin:
@@ -12,7 +12,7 @@ class VerifierMixin:
             return
         nxt = self.peek()[1]
         valid_next = {
-            ",", ";", ")", "]", "}", "=>", "+", "-", "*", "/", "==", "!=",
+            ",", ";", "(", ")", "[", "]", "{", "}", "=>", "+", "-", "*", "/", "==", "!=",
             "<", ">", "<=", ">=", "&&", "||", "=", ":=", "=:", ".", "::", "@", "@@", "..",
         }
         if nxt not in valid_next and self.peek()[0] != "opword":
@@ -142,7 +142,7 @@ class VerifierMixin:
                 self.file.reader_scope = comm
                 self.warnings = [
                     w for w in self.warnings
-                    if not (": unknown communicator" in w[2] and w[2].split(":= ")[1].split(":")[0] in self.file.project.communicators)
+                    if not w[2].startswith(f"_reader := {self.file.reader}: unknown communicator")
                 ]
                 self.info.append(("reader", self.file.reader, "known communicator"))
 
@@ -150,7 +150,6 @@ class VerifierMixin:
         self._resolve_deferred_headers()
         self.i = 0
         self.cur_scope = self.file.scope
-        self.active_reader = getattr(self.file, "reader", None)
         self.scope_stack = []
         self._sync_lex_module(self.file.scope)
         self.grammar.verify_scope(self.file.scope)
@@ -175,32 +174,6 @@ class VerifierMixin:
                 self.eat()
                 tok = self.peek()
                 w = tok[1]
-                if is_imperative and w in ("if", "while", "for", "switch", "try"):
-                    self.eat()
-                    if self.peek()[1] == "(":
-                        self.skip_balanced("(", ")")
-                    if self.peek()[1] == "{":
-                        self.skip_balanced("{", "}")
-                    if self.peek()[1] == "else":
-                        self.eat("else")
-                        if self.peek()[1] == "{":
-                            self.skip_balanced("{", "}")
-                    if self.peek()[1] == ";":
-                        self.eat(";")
-                    continue
-                if is_imperative and tok[0] == "word" and self.is_type_name(tok[1], self.cur_scope) and self.peek(1)[0] == "word" and self.peek(2)[1] in ("=", ";"):
-                    tname = self.eat()[1]
-                    vname = self.eat()[1]
-                    self.cur_scope.members.setdefault(vname, ("instance", tname))
-                    self.skip_to((";",))
-                    if self.peek()[1] == ";":
-                        self.eat(";")
-                    continue
-                if is_imperative and tok[0] == "word" and self.cur_scope.resolve(tok[1])[0] is not None and self.peek(1)[1] in ("=", "+=", "-=", "*=", "/="):
-                    self.skip_to((";",))
-                    if self.peek()[1] == ";":
-                        self.eat(";")
-                    continue
 
             if not self.is_word_like(tok):
                 if w == "}" and self.peek(1)[1] == "@":
@@ -225,6 +198,10 @@ class VerifierMixin:
                 self.eat("using")
                 if self.peek()[0] == "word":
                     path = self.read_dot_path()
+                    # hyphenated container names (indie-language)
+                    while self.peek()[1] == "-" and self.peek(1)[0] == "word":
+                        self.eat("-")
+                        path[-1] = path[-1] + "-" + self.eat()[1]
                     s, entry = self.cur_scope.resolve_path(path)
                     if s and entry[0] in ("file", "namespace", "communicator") and isinstance(entry[1], Scope):
                         if entry[1] not in self.cur_scope.visible_scopes:
@@ -234,126 +211,26 @@ class VerifierMixin:
                     self.eat(";")
                 continue
 
+            if w == "_asm":
+                self.eat("_asm")
+                if self.peek()[1] == "{":
+                    self.skip_balanced("{", "}")
+                continue
+
             if w in ("class", "struct", "union", "enum", "info", "proc", "func", "event", "rule", "communicator", "extern", "text", "app", "array") or w in LEXICAL_KEYWORDS:
                 self.verify_declaration_causal_returns()
                 self.skip_declaration()
                 continue
 
             if w in ("_reader", "_writer") and self.peek(1)[1] == ":=":
-                role = self.eat()[1]
+
+                self.eat()
                 self.eat(":=")
                 if self.peek()[0] == "word":
-                    comm_name = self.eat()[1]
-                    if role == "_reader":
-                        self.active_reader = comm_name
+                    self.eat()
                 if self.peek()[1] == ";":
                     self.eat(";")
                 continue
-
-            if self.active_reader == "Cpp_processor" and w == "using":
-                self.eat("using")
-                if self.peek()[0] == "word":
-                    path = self.read_dot_path()
-                    s, entry = self.cur_scope.resolve_path(path)
-                    if s and entry[0] in ("file", "namespace", "communicator"):
-                        if entry[1] not in self.cur_scope.visible_scopes:
-                            self.cur_scope.visible_scopes.append(entry[1])
-                if self.peek()[1] == ";":
-                    self.eat(";")
-                continue
-
-            if self.active_reader and self.active_reader != "Programmer" and w not in ("#", "^", "}"):
-                comm_scope = self.file.project.communicators.get(self.active_reader)
-                has_comm_lexers = isinstance(comm_scope, Scope) and any(
-                    isinstance(v, tuple) and v[0] == "lexical-rule" for v in comm_scope.members.values()
-                )
-                if has_comm_lexers and self.active_reader != "Cpp_processor":
-                    start_tok = self.peek()
-                    stmt_toks = []
-                    d_p = d_b = d_c = 0
-                    saw_b = False
-                    while not self.at_end():
-                        tk = self.eat()
-                        stmt_toks.append(tk)
-                        if tk[1] == "(": d_p += 1
-                        elif tk[1] == ")": d_p -= 1
-                        elif tk[1] == "[": d_b += 1
-                        elif tk[1] == "]": d_b -= 1
-                        elif tk[1] == "{": d_c += 1; saw_b = True
-                        elif tk[1] == "}":
-                            d_c -= 1
-                            if saw_b and d_c == 0 and d_p == 0:
-                                if not self.at_end() and self.peek()[1] == ";":
-                                    stmt_toks.append(self.eat(";"))
-                                break
-                        elif tk[1] == ";" and d_p == 0 and d_b == 0 and d_c == 0:
-                            break
-                    raw_s = " ".join(t[1] for t in stmt_toks if t[1] != ";").strip() + (";" if stmt_toks and stmt_toks[-1][1] == ";" else "")
-                    eng = GrammarEngine(comm_scope)
-                    lname, pnode = eng.try_implicit_lexers(raw_s)
-                    if not lname and stmt_toks:
-                        fw = stmt_toks[0][1]
-                        _, le = comm_scope.resolve(fw)
-                        if le and le[0] == "lexical-rule" and le[1].kind == "lexer":
-                            ok, pnode = eng.parse_with_lexer(le[1], raw_s, require_full_match=True)
-                            if ok:
-                                lname = fw
-                    if lname and pnode:
-                        self.info.append(("comm-lexer", f"{self.active_reader}::{lname}", "OK"))
-                    else:
-                        self.err(f'{self.active_reader}: unrecognized sentence "{raw_s}"', start_tok)
-                    continue
-                if has_comm_lexers and self.active_reader == "Cpp_processor":
-                    if w == "_asm":
-                        self.eat("_asm")
-                        if self.peek()[1] == "{":
-                            self.skip_balanced("{", "}")
-                        if self.peek()[1] == ";":
-                            self.eat(";")
-                        continue
-                    if w == "try":
-                        self.eat("try")
-                        if self.peek()[1] == "{":
-                            self.skip_balanced("{", "}")
-                        while self.peek()[1] == "catch":
-                            self.eat("catch")
-                            if self.peek()[1] == "(":
-                                self.skip_balanced("(", ")")
-                            if self.peek()[1] == "{":
-                                self.skip_balanced("{", "}")
-                        if self.peek()[1] == ";":
-                            self.eat(";")
-                        continue
-                    if w == "do":
-                        self.eat("do")
-                        if self.peek()[1] == "{":
-                            self.skip_balanced("{", "}")
-                        if self.peek()[1] == "while":
-                            self.eat("while")
-                            if self.peek()[1] == "(":
-                                self.skip_balanced("(", ")")
-                        if self.peek()[1] == ";":
-                            self.eat(";")
-                        continue
-                    if w in ("if", "while", "for", "switch"):
-                        self.eat()
-                        if self.peek()[1] == "(":
-                            self.skip_balanced("(", ")")
-                        if self.peek()[1] == "{":
-                            self.skip_balanced("{", "}")
-                            if w == "if" and self.peek()[1] == "else":
-                                self.eat("else")
-                                if self.peek()[1] == "{":
-                                    self.skip_balanced("{", "}")
-                        elif not self.at_end():
-                            self.skip_to((";",))
-                            if self.peek()[1] == ";":
-                                self.eat(";")
-                        continue
-                    self.skip_to((";",))
-                    if self.peek()[1] == ";":
-                        self.eat(";")
-                    continue
 
             path = self.read_dot_path()
             full_name = ".".join(path)
@@ -369,7 +246,8 @@ class VerifierMixin:
                 self.invoke_direct_lexer(full_name, tok, entry[1])
                 continue
 
-            if self.peek()[1] == "<" and s is not None and entry[0] in ("class", "struct", "union", "proc"):
+            if (self.peek()[1] == "<" and self.peek(1)[0] == "word"
+                    and s is not None and entry[0] in ("class", "struct", "union", "proc")):
                 self.skip_balanced("<", ">")
             if self.peek()[1] == "..":
                 self.eat("..")
@@ -409,6 +287,13 @@ class VerifierMixin:
             if self.peek()[1] == "." and self.peek(1)[1] == "{":
                 self.eat(".")
                 self.eat("{")
+                if s is None:
+                    # declared in another file of the same project
+                    for fc in getattr(self.file.project, "file_list", []) or []:
+                        r = fc.scope.resolve(full_name) if hasattr(fc, "scope") else (None, None)
+                        if r[0] is not None:
+                            s, entry = r
+                            break
                 if s is None:
                     self.err(f'"{full_name}" not declared before application', tok)
                     self.skip_balanced_inner("{", "}")
@@ -606,25 +491,6 @@ class VerifierMixin:
                 self.verify_association_chain(head_scope=head_scope)
                 continue
 
-            if s is None and "." in full_name:
-                parts = full_name.split(".")
-                hs, hentry = self.cur_scope.resolve(parts[0])
-                if hs and hentry and hentry[0] in ("instance", "field", "anon-param"):
-                    _, cls_entry = self.cur_scope.resolve(hentry[1])
-                    if cls_entry and isinstance(cls_entry[1], Scope):
-                        cur_cls = cls_entry[1]
-                        ok_chain = True
-                        for p in parts[1:]:
-                            fs, fentry = cur_cls.resolve(p)
-                            if not fs:
-                                ok_chain = False
-                                break
-                            if fentry and fentry[0] in ("instance", "field"):
-                                _, sub_cls = self.cur_scope.resolve(fentry[1])
-                                if sub_cls and isinstance(sub_cls[1], Scope):
-                                    cur_cls = sub_cls[1]
-                        if ok_chain:
-                            s, entry = hs, hentry
             if s is None and full_name not in BUILTIN_KEYWORDS:
                 _, ev_entry = self.cur_scope.resolve("event")
                 if ev_entry and isinstance(ev_entry[1], Scope):
@@ -731,7 +597,7 @@ class VerifierMixin:
             self.warn(f'"{iname}" used in association but not declared', item_tok)
 
     def collect_call_args(self):
-        args, depth, got_arg = [], 1, False
+        args, depth, brace, got_arg = [], 1, 0, False
         while not self.at_end() and depth > 0:
             tok = self.peek()
             if tok[1] == "(":
@@ -741,30 +607,22 @@ class VerifierMixin:
                 if depth == 0:
                     self.eat(")")
                     break
-            elif tok[1] == "<" and depth == 1:
+            elif tok[1] == "{":
+                brace += 1
+            elif tok[1] == "}":
+                brace = max(0, brace - 1)
+            elif tok[1] == "<" and depth == 1 and brace == 0 and self.peek(1)[0] == "word":
                 self.skip_balanced("<", ">")
                 continue
-            elif tok[1] == "[" and depth == 1:
+            elif tok[1] == "[" and depth == 1 and brace == 0:
                 self.skip_balanced("[", "]")
                 continue
-            elif tok[1] == "{" and depth == 1:
-                self.skip_balanced("{", "}")
-                if not got_arg:
-                    args.append(("{...}", tok))
-                    got_arg = True
-                continue
-            elif tok[1] == "," and depth == 1:
+            elif tok[1] == "," and depth == 1 and brace == 0:
                 if not got_arg:
                     args.append((None, tok))
                 got_arg = False
-            elif (tok[0] in ("word", "number", "string", "char") or tok[1] == "@") and depth == 1 and not got_arg:
-                val_str = tok[1]
-                if tok[0] == "word":
-                    while self.peek(1)[1] == "." and self.peek(2)[0] == "word":
-                        self.eat()
-                        self.eat(".")
-                        val_str += "." + self.peek()[1]
-                args.append((val_str, tok))
+            elif (tok[0] in ("word", "number", "string", "char") or tok[1] == "@") and depth == 1 and brace == 0 and not got_arg:
+                args.append((tok[1], tok))
                 got_arg = True
             self.eat()
         return args
@@ -777,10 +635,7 @@ class VerifierMixin:
             actuals = [(self.eat()[1], self.t[self.i - 1])] if (not self.at_end() and self.peek()[1] not in (";", ",", ")", "]", "}", "@")) else []
 
         if not s:
-            if name in BUILTIN_RUNTIME_PROCS:
-                self.info.append(("builtin-call", f"{name}(...)", "OK"))
-            else:
-                self.warn(f"{name}: called but not declared", name_tok)
+            self.warn(f"{name}: called but not declared", name_tok)
             self.verify_association_chain(head_scope=self._get_event_scope()) if self.peek()[1] == "@" else self.expect_sentence_separator(name_tok)
             return
 
@@ -843,9 +698,6 @@ class VerifierMixin:
             self.err(f"#{name}: imperative call requires all {len(formals)} parameters", name_tok)
             return
         for idx, (val, tok) in enumerate(actuals):
-            if is_imperative and val is not None and tok[0] == "word" and val not in BUILTIN_KEYWORDS and "." not in val:
-                if self.cur_scope.resolve(val)[0] is None:
-                    self.warn(f'"{val}" used as argument to "{name}" but not declared', tok)
             if val is not None and not self.is_compatible_type(self.infer_type(val), formals[idx][0]):
                 self.err(f"{name}: arg {idx + 1} type {self.infer_type(val)} vs formal {formals[idx][0]}", tok)
 
@@ -870,11 +722,10 @@ class VerifierMixin:
                 val = self.peek(2)[1]
                 if s and kind[0] == "field":
                     rhs_tok = self.peek(2)
-                    inferred = self.infer_type(val)
                     if rhs_tok[0] == "word" and val not in ("true", "false") and self.cur_scope.resolve(val)[0] is None:
                         self.err(f'"{val}" used in field assignment but not declared', rhs_tok)
-                    elif not self.is_compatible_type(inferred, kind[1]):
-                        self.err(f"{tok[1]}: value type {inferred} vs field type {kind[1]}", tok)
+                    elif not self.is_compatible_type(self.infer_type(val), kind[1]):
+                        self.err(f"{tok[1]}: value type {self.infer_type(val)} vs field type {kind[1]}", tok)
                     else:
                         self.info.append(("app-set", f"{tok[1]} = {val}", "OK"))
                 else:

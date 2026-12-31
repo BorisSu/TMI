@@ -15,13 +15,17 @@ TPARSER_DIR = HERE / "Tparser"
 OUT_FILE = HERE / "T-system.py"
 
 SKIP_DIRS = {"__pycache__", ".git", "_tmp_gen_proj", "_manual_t_proj", "Tparser"}
-SKIP_FILES = {"tmp.py", "tmp.ps1", "_generated_regression.t", "T-system.py", "make_tsystem.py", "make_setup.py"}
+SKIP_FILES = {
+    "tmp.py", "tmp.ps1", "_generated_regression.t",
+    "T-system.py", "make_tsystem.py", "make_setup.py",
+    "tlang.bat", "tlang",
+}
+
 
 def build():
     core_b64 = {}
     extra_b64 = {}
 
-    # 1. Core package: strictly inside `Tparser/`
     init_code = "from .tmi_api import TSession, TResult\n__all__ = ['TSession', 'TResult']\n"
     core_b64["Tparser/__init__.py"] = base64.b64encode(init_code.encode("utf-8")).decode("ascii")
 
@@ -36,7 +40,6 @@ def build():
         rel_key = "Tparser/" + "/".join(rel_parts)
         core_b64[rel_key] = base64.b64encode(p.read_bytes()).decode("ascii")
 
-    # 2. Top-level files outside `Tparser/` (included by default; skipped with `--reduced`)
     for p in sorted(HERE.iterdir()):
         if not p.is_file():
             continue
@@ -84,9 +87,36 @@ def build():
         "        dest.parent.mkdir(parents=True, exist_ok=True)",
         "        dest.write_bytes(base64.b64decode(b64))",
         '    tparser_path = base / "Tparser"',
+        "    _write_launcher(base, tparser_path)",
+        "    _register(base)",
         '    mode = "complete" if full else "reduced"',
         '    print(f"Installed Tparser [{mode}] ({len(bundle)} files) into {tparser_path}/")',
         "    return tparser_path",
+        "",
+        "def _write_launcher(base: Path, tparser: Path) -> None:",
+        '    cli = tparser / "cli.py"',
+        '    nl = chr(13) + chr(10)',
+        '    bat = base / "tlang.bat"',
+        '    bat.write_text("@echo off" + nl + "set TLANGME=" + str(base) + nl + "python \\"" + str(cli) + "\\" %*" + nl, encoding="utf-8")',
+        '    sh = base / "tlang"',
+        '    sh.write_text("#!/bin/sh\\nexport TLANGME=\\"" + str(base) + "\\"\\nexec python3 \\"" + str(cli) + "\\" \\"$@\\"\\n", encoding="utf-8")',
+        "    try:",
+        "        sh.chmod(0o755)",
+        "    except OSError:",
+        "        pass",
+        "",
+        "def _register(base: Path) -> None:",
+        "    import os, site",
+        '    os.environ["TLANGME"] = str(base)',
+        "    try:",
+        "        sp = site.getusersitepackages()",
+        "        Path(sp).mkdir(parents=True, exist_ok=True)",
+        '        (Path(sp) / "tlangme.pth").write_text(str(base / "Tparser") + "\\n", encoding="utf-8")',
+        "    except OSError:",
+        "        pass",
+        '    if os.name == "nt":',
+        "        import subprocess",
+        '        subprocess.run(["setx", "TLANGME", str(base)], capture_output=True)',
         "",
         'if __name__ == "__main__":',
         '    args = [a for a in sys.argv[1:] if a != "--reduced"]',
@@ -96,6 +126,7 @@ def build():
     ]
     OUT_FILE.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {OUT_FILE} ({OUT_FILE.stat().st_size} bytes: {len(core_b64)} core files, {len(extra_b64)} extra files)")
+
 
 if __name__ == "__main__":
     build()
