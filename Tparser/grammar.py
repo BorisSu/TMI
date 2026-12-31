@@ -452,7 +452,7 @@ class GrammarEngine:
                 self.scope = found_scope
             try:
                 if rule.kind in ('sentence', 'lexphrase'):
-                    is_token_rule = rule.name.endswith(('word', 'literal'))
+                    is_token_rule = rule.name.endswith(('word', 'literal')) or rule.name == 'identifier'
                     return self._match_sequence(rule.name, rule.items, text, pos, skip_between=not is_token_rule)
                 elif rule.kind == 'lexunion':
                     return self._match_union(rule.name, rule.items, text, pos)
@@ -546,6 +546,28 @@ class GrammarEngine:
              self._record_fail(pos, 'char_literal')
              return False, pos, None
 
+        if ref_name in ('to_rparen', 'to_rbrace', 'to_semicolon', 'to_lbrace'):
+            stop_ch = {'to_rparen': ')', 'to_rbrace': '}', 'to_semicolon': ';', 'to_lbrace': '{'}[ref_name]
+            j, d_p, d_b, d_c = pos, 0, 0, 0
+            while j < len(text):
+                c = text[j]
+                if c in ('"', "'"):
+                    q_pat = r'"(?:\\.|[^"\n])*"' if c == '"' else r"'(?:\\.|[^'\n])*'"
+                    qm = re.match(q_pat, text[j:])
+                    if qm:
+                        j += len(qm.group(0))
+                        continue
+                if d_p == 0 and d_b == 0 and d_c == 0 and c == stop_ch:
+                    break
+                if c == '(': d_p += 1
+                elif c == ')': d_p -= 1
+                elif c == '[': d_b += 1
+                elif c == ']': d_b -= 1
+                elif c == '{': d_c += 1
+                elif c == '}': d_c -= 1
+                j += 1
+            return True, j, ParseNode(ref_name, text[pos:j])
+
         if ref_name == 'string_literal':
              m = re.match(r'(?:"(?:\\.|[^"])*"|“(?:\\.|[^”])*”)', text[pos:])
              if m:
@@ -631,19 +653,39 @@ class GrammarEngine:
                     fields[item.name] = nodes
                 elif nodes:
                     fields[item.name] = nodes[0]
+            else:
+                for node in nodes:
+                    for key, val in getattr(node, "fields", {}).items():
+                        fields.setdefault(key, val)
             curr = next_pos
 
         return True, curr, ParseNode(rule_name, text[pos:curr], children=children, fields=fields)
 
     def _match_union(self, rule_name, items, text, pos):
-        """Match ordered alternatives in `lexunion` (Spec 2.18: tried in order)."""
+        """Match alternatives in a `lexunion`.
+
+        Spec lists them in order, but `void` is the empty alternative and is
+        written first as the optional case. An empty success must not hide a
+        longer alternative: the alternative that consumes the most input wins.
+        Equal length keeps declaration order.
+        """
+        best = None
         for item in items:
             ok, next_pos, nodes = self._match_item_with_quantifier(item, text, pos, skip_between=False)
-            if ok:
-                child = nodes[0] if len(nodes) == 1 else ParseNode('group', text[pos:next_pos], children=nodes)
-                fields = {item.name: child} if item.name else {}
-                return True, next_pos, ParseNode(rule_name, text[pos:next_pos], children=nodes, fields=fields)
-        return False, pos, None
+            if not ok:
+                continue
+            span = next_pos - pos
+            if best is None or span > best[0]:
+                best = (span, next_pos, nodes, item)
+        if best is None:
+            return False, pos, None
+        _, next_pos, nodes, item = best
+        child = nodes[0] if len(nodes) == 1 else ParseNode('group', text[pos:next_pos], children=nodes)
+        fields = {item.name: child} if item.name else {}
+        for node in nodes:
+            for key, val in getattr(node, "fields", {}).items():
+                fields.setdefault(key, val)
+        return True, next_pos, ParseNode(rule_name, text[pos:next_pos], children=nodes, fields=fields)
 
     def try_implicit_lexers(self, input_text):
         """
@@ -671,3 +713,60 @@ class GrammarEngine:
                             return entry[1].name, res
             s = s.parent
         return None, None
+
+    def match_reader_statement(self, text):
+        """First full lexer match in this scope.
+
+        Named lexers (if, while, return, ...) are tried before implicit ones
+        (decl, expr, call), so a keyword form is not eaten by a shape form.
+        No keyword table: a statement is reader syntax only when a lexer matches.
+        """
+        named, implicit = [], []
+        for _, entry in self.scope.members.items():
+            if not (isinstance(entry, tuple) and entry[0] == 'lexical-rule' and entry[1].kind == 'lexer'):
+                continue
+            rule = entry[1]
+            if not rule.params:
+                continue
+            (named if not rule.implicit else implicit).append(rule)
+        for rule in named + implicit:
+            ok, node = self.parse_with_lexer(rule, text, require_full_match=True)
+            if ok:
+                return rule.name, node
+        return None, None
+
+
+def collect_statement(tokens, i):
+    """One statement, by bracket depth only. Not a language grammar.
+
+    Stops at `;` at depth 0, or at a closing `}` that returns to depth 0.
+    A following `else` stays in the same statement.
+    Returns (token_slice, index_after) or (None, i) at end.
+    """
+    n = len(tokens)
+    if i >= n:
+        return None, i
+    depth = 0
+    j = i
+    while j < n:
+        w = tokens[j][1]
+        if w in ("(", "[", "{"):
+            depth += 1
+        elif w in (")", "]", "}"):
+            depth -= 1
+            if depth <= 0 and w == "}":
+                j += 1
+                if j < n and tokens[j][1] == ";":
+                    j += 1
+                if j < n and tokens[j][1] == "else":
+                    continue
+                if tokens[i][1] == "do" and j < n and tokens[j][1] == "while":
+                    continue
+                if tokens[i][1] == "try" and j < n and tokens[j][1] == "catch":
+                    continue
+                return tokens[i:j], j
+        elif w == ";" and depth <= 0:
+            return tokens[i:j + 1], j + 1
+        j += 1
+    return tokens[i:], n
+

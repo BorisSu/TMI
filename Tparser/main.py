@@ -4,7 +4,6 @@ import json
 from lexer   import lex
 from project import Project
 from module  import ModuleParser
-from runner  import TMIRunner
 
 def print_messages(label, items, source_lines=None, max_src=60):
     print(f'  {label}:')
@@ -44,14 +43,22 @@ def export_json(proj, proj_dir, file_containers):
 
 def main():
     if len(sys.argv) < 2:
-        print('Usage: python main.py <projdir> [--json] [--run]')
+        print('Usage: python main.py <projdir> [--json]')
         sys.exit(1)
 
-    proj_dir = sys.argv[1]
+    target = sys.argv[1]
     as_json = '--json' in sys.argv[2:]
-    do_run  = '--run'  in sys.argv[2:]
+    do_run = '--run' in sys.argv[2:]
+    if do_run:
+        print('[MAIN] --run detected')
 
     proj = Project()
+    focus_name = None
+    if os.path.isfile(target):
+        focus_name = os.path.splitext(os.path.basename(target))[0]
+        proj_dir = os.path.dirname(os.path.abspath(target)) or "."
+    else:
+        proj_dir = os.path.abspath(target)
     file_containers = proj.load_directory(proj_dir)
 
     if not file_containers:
@@ -70,12 +77,6 @@ def main():
     for fc in file_containers:
         fc.parser.verify()
 
-    if do_run:
-        print('\n=== RUNNING IMPERATIVE & LEXER EXECUTION ===')
-        runner = TMIRunner(proj, file_containers)
-        runner.run()
-        return
-
     if as_json:
         export_json(proj, proj_dir, file_containers)
         return
@@ -85,7 +86,10 @@ def main():
     print('files:', list(proj.files.keys()))
     print('communicators:', list(proj.communicators.keys()))
 
-    for fc in file_containers:
+    shown = file_containers
+    if focus_name:
+        shown = [fc for fc in file_containers if fc.name == focus_name] or file_containers
+    for fc in shown:
         rel_path = os.path.relpath(fc.filepath, proj_dir)
         print(f'\n--- FILE: {rel_path} (container: {fc.name}) ---')
         if fc.reader or fc.writer:
@@ -96,6 +100,14 @@ def main():
         lines = fc.source.splitlines()
         print_messages('errors',   fc.parser.errors,   lines)
         print_messages('warnings', fc.parser.warnings, lines)
+
+    if do_run:
+        from runner import TMIRunner
+        print("\n=== RUNNING IMPERATIVE & LEXER EXECUTION ===")
+        run_set = file_containers
+        if focus_name:
+            run_set = [fc for fc in file_containers if fc.name == focus_name] or file_containers
+        TMIRunner(proj, run_set).run()
 
 if __name__ == '__main__':
     main()

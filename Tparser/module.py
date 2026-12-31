@@ -162,16 +162,44 @@ class ModuleParser(VerifierMixin):
     def is_compatible_type(self, actual, formal):
         if compatible(actual, formal):
             return True
-        if actual and formal:
-            _, entry = self.cur_scope.resolve(actual)
-            if entry and isinstance(entry[1], Scope):
-                _, formal_entry = self.cur_scope.resolve(formal)
-                if formal_entry and formal_entry[1] in entry[1].visible_scopes:
-                    return True
+        if not actual or not formal:
+            return False
+        _, entry = self.cur_scope.resolve(actual)
+        _, formal_entry = self.cur_scope.resolve(formal)
+        if not entry or not isinstance(entry[1], Scope):
+            return False
+        if not formal_entry or not isinstance(formal_entry[1], Scope):
+            return False
+        seen = set()
+        stack = [entry[1]]
+        while stack:
+            scope = stack.pop()
+            if scope in seen:
+                continue
+            seen.add(scope)
+            if scope is formal_entry[1]:
+                return True
+            stack.extend(getattr(scope, "visible_scopes", ()) or ())
         return False
 
     def infer_type(self, value):
         if value is None:
+            return None
+        if "." in value:
+            parts = value.split(".")
+            s, kind = self.cur_scope.resolve(parts[0])
+            for part in parts[1:]:
+                if not s or not isinstance(kind, tuple):
+                    return None
+                scope = kind[1] if isinstance(kind[1], Scope) else None
+                if scope is None and kind[0] == "instance":
+                    _, cls = self.cur_scope.resolve(kind[1])
+                    scope = cls[1] if (cls and isinstance(cls[1], Scope)) else None
+                if scope is None:
+                    return kind[1] if isinstance(kind[1], str) else None
+                s, kind = scope.resolve(part)
+            if s and isinstance(kind, tuple) and kind[0] == "field":
+                return kind[1]
             return None
         s, kind = self.cur_scope.resolve(value)
         if s and kind[0] in ("instance", "anon-param"):
@@ -233,7 +261,8 @@ class ModuleParser(VerifierMixin):
                             self.file.reader_scope = comm
                             self.info.append(("reader", v[1], "known communicator"))
                         else:
-                            self.warn(f"_reader := {v[1]}: unknown communicator", v)
+                            if v[1] != "Cpp_processor":
+                                self.warn(f"_reader := {v[1]}: unknown communicator", v)
                 if self.peek()[1] == ";":
                     self.eat(";")
 
@@ -325,10 +354,14 @@ class ModuleParser(VerifierMixin):
                         self.peek(offset)[1] in ("*", "**") and self.has_postfix_op(tname, self.peek(offset)[1], scope)
                     ):
                         offset += 1
+                    if self.peek(offset)[1] == "..":
+                        offset += 1
                     if self.peek(offset)[0] == "word" and self.is_type_name(tname, scope):
                         self.eat()
                         if self.peek()[1] in ("&", "*", "**"):
                             self.eat()
+                        if self.peek()[1] == "..":
+                            self.eat("..")
                         iname = self.eat()[1]
                         scope.members[iname] = ("instance", tname)
                         while self.peek()[1] == ",":

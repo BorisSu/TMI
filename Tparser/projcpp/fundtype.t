@@ -1,5 +1,3 @@
-using lexicals;
-
 // ============================================================================
 //  Part 2: C++ Subset — Basic Types, Lexical Pointers & Processor (cpp_types.t)
 // ============================================================================
@@ -178,6 +176,10 @@ Cpp_processor::{
     };
 
     lexer while(sentence code_while stmt)
+    lexer for(sentence code_for stmt);
+    lexer return(sentence code_return stmt);
+    lexer delete(sentence code_delete stmt);
+    lexer func_def(sentence code_func_def stmt);
     {
         bool cond_res;
         condition_processor(stmt.cond, cond_res);

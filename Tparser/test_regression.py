@@ -3,12 +3,11 @@
 test_regression.py
 Automated regression suite for Language T parser & C++ runtime.
 
-Suite resolution order (never fails just because a directory is missing):
-  1. <TLANGME or install root>/tests/<suite>     (preferred, new location)
-  2. <Tparser dir>/<suite>                       (frozen originals)
-  3. cwd/<suite>                                 (legacy)
+Suite location (the parser directory is only the engine; the suites are chosen separately):
+  default     <install root>/tests/<suite>     living tests
+  --tparser   <Tparser>/<suite>                frozen originals, not changed
 
-If a suite is absent from every location the corresponding test is skipped.
+If the chosen location has no such suite, that test is skipped.
 The self-translation-to-T step is also skipped when the required pieces are missing.
 """
 
@@ -26,6 +25,27 @@ SUITES = ("proj1", "projcpp", "traslationExamples")
 FAILURES = []
 
 
+def _named_dir(parent: Path, name: str) -> Path | None:
+    """Case-insensitive child directory, or None."""
+    if not parent.is_dir():
+        return None
+    try:
+        for child in parent.iterdir():
+            if child.is_dir() and child.name.lower() == name.lower():
+                return child
+    except OSError:
+        return None
+    return None
+
+
+def suite_source() -> str:
+    """'tests' unless --tparser or a tparser argument asks for the frozen suites."""
+    args = [a.lower() for a in sys.argv[1:] if not a.startswith("--")]
+    if "--tparser" in sys.argv[1:] or "tparser" in args:
+        return "tparser"
+    return "tests"
+
+
 def _install_root() -> Path:
     """Best-effort location of the TMI installation root."""
     env = os.environ.get("TLANGME")
@@ -33,54 +53,52 @@ def _install_root() -> Path:
         p = Path(env)
         if p.is_dir():
             return p.resolve()
-    # script lives in Tparser/ or tests/
+    # script lives in Tparser/ or tests/ or the folder above both
     here = Path(__file__).resolve().parent
-    if here.name == "Tparser":
+    if here.name.lower() in ("tparser", "tests"):
         return here.parent
-    if (here / "Tparser").is_dir():
+    if _named_dir(here, "tparser") or _named_dir(here, "tests"):
         return here
-    # walk up a couple of levels
     for parent in here.parents:
-        if (parent / "Tparser").is_dir() or (parent / "tests").is_dir():
+        if _named_dir(parent, "tparser") or _named_dir(parent, "tests"):
             return parent
     return here
 
 
-def find_suite(name: str) -> Path | None:
-    """Return the preferred existing directory for a classic suite, or None."""
+def _suite_base() -> Path | None:
+    """Directory that holds proj1 / projcpp / traslationExamples for this run."""
     root = _install_root()
-    tparser = root / "Tparser"
-    candidates = [
-        root / "tests" / name,
-        tparser / name,
-    ]
-    seen = set()
-    for c in candidates:
-        try:
-            c = c.resolve()
-        except Exception:
-            continue
-        if c in seen:
-            continue
-        seen.add(c)
-        if c.is_dir():
-            return c
-    return None
+    if suite_source() == "tparser":
+        tp = _tparser_dir()
+        return tp if tp.is_dir() else _named_dir(root, "tparser")
+    base = _named_dir(root, "tests")
+    if base is None:
+        here = Path(__file__).resolve().parent
+        if here.name.lower() == "tests":
+            return here
+    return base
+
+
+def find_suite(name: str) -> Path | None:
+    """Return <chosen root>/<suite>, or None. Does not fall back to the other root."""
+    base = _suite_base()
+    if base is None:
+        return None
+    return _named_dir(base, name)
 
 
 def suite_or_skip(name: str) -> Path | None:
     p = find_suite(name)
     if p is None:
-        pass
-    else:
-        root = _install_root()
-        try:
-            rel = p.resolve().relative_to(root.resolve())
-            src = str(rel)
-        except Exception:
-            src = p.parent.name
-        print(f"[USE] {src}")
-        pass
+        print(f"[SKIP] {name} (not in {suite_source()})")
+        return None
+    root = _install_root()
+    try:
+        rel = p.resolve().relative_to(root.resolve())
+        src = str(rel)
+    except Exception:
+        src = p.parent.name
+    print(f"[USE] {src}")
     return p
 
 
@@ -90,14 +108,14 @@ def suite_or_skip(name: str) -> Path | None:
 
 def _tparser_dir() -> Path:
     root = _install_root()
-    tp = root / "Tparser"
-    if tp.is_dir() and (tp / "main.py").is_file():
+    tp = _named_dir(root, "tparser")
+    if tp is not None and (tp / "main.py").is_file():
         return tp
     # fallback: directory containing this script if it has main.py
     here = Path(__file__).resolve().parent
     if (here / "main.py").is_file():
         return here
-    return tp
+    return tp or (root / "Tparser")
 
 
 def run_cmd(args, cwd=None) -> str:
@@ -117,18 +135,10 @@ def run_cmd(args, cwd=None) -> str:
 # ---------------------------------------------------------------------------
 
 def test_projcpp_runtime():
-    # Same invocation the user uses: python main.py .\projcpp --run from tparser
-    tp = _tparser_dir()
-    local = tp / "projcpp"
-    if not local.is_dir():
-        suite = suite_or_skip("projcpp")
-        if suite is None:
-            return
-        target = str(suite)
-    else:
-        target = ".\\projcpp" if sys.platform == "win32" else "./projcpp"
-        pass
-    out = run_cmd([target, "--run"])
+    suite = suite_or_skip("projcpp")
+    if suite is None:
+        return
+    out = run_cmd([str(suite), "--run"])
     # Stable computed results from the current runner (addresses and example-17 Nones omitted)
     expected_lines = [
         "16", "25", "50", "42", "1", "40", "65",
@@ -176,17 +186,10 @@ def _static_ok(out: str, label: str) -> bool:
 
 
 def test_projcpp_static():
-    tp = _tparser_dir()
-    local = tp / "projcpp"
-    if local.is_dir():
-        target = ".\\projcpp" if sys.platform == "win32" else "./projcpp"
-        pass
-    else:
-        suite = suite_or_skip("projcpp")
-        if suite is None:
-            return
-        target = str(suite)
-    out = run_cmd([target])
+    suite = suite_or_skip("projcpp")
+    if suite is None:
+        return
+    out = run_cmd([str(suite)])
     _static_ok(out, "projcpp")
 
 
@@ -368,6 +371,8 @@ proc compute_with_out(int x, int y, out int sum_out) {
 
 
 if __name__ == "__main__":
+    base = _suite_base()
+    print(f"[SUITES] {suite_source()}" + (f"  {base}" if base else "  (directory missing)"))
     # projcpp is the only suite that also runs
     test_projcpp_runtime()
     # every suite gets the same static check; add new directories to SUITES

@@ -201,8 +201,10 @@ class TMIRunner:
             except ValueError:
                 return txt
         if isinstance(val, TInstance):
-            if val.type_name in ("int", "char", "float", "bool", "string", "func_ptr") and "val" in val.fields:
+            if "val" in val.fields:
                 return val.fields["val"]
+            if "contents" in val.fields and len(val.fields) <= 3:
+                return val.fields["contents"]
             user_keys = [k for k in val.fields if k not in ("_name", "contents", "addr", "size")]
             if len(user_keys) == 1:
                 return self._unwrap_scalar(val.fields[user_keys[0]])
@@ -423,7 +425,7 @@ class TMIRunner:
         return "\n".join(out)
 
     def _builtin_translate(self, code_val: Any, src_comm_val: Any, dst_comm_val: Any) -> str:
-        raw_code = str(self._unwrap_scalar(code_val) or "")
+        raw_code = str(self._unwrap_scalar(code_val) or "").replace("\\n", "\n").replace("\\t", "\t")
         src_comm = str(self._unwrap_scalar(src_comm_val) or "")
         dst_comm = str(self._unwrap_scalar(dst_comm_val) or "")
         if src_comm == "Python_processor" and "\n" in raw_code:
@@ -616,7 +618,12 @@ class TMIRunner:
 
     # --- Public Execution API ---
     def run(self):
-        for fc in self.files:
+        seen = set()
+        to_index = list(self.files) + list(getattr(self.project, "file_list", []) or [])
+        for fc in to_index:
+            if id(fc) in seen:
+                continue
+            seen.add(id(fc))
             self._collect_grammar_rules(fc.scope)
             if fc.name.startswith("stdlib"):
                 continue
@@ -631,6 +638,8 @@ class TMIRunner:
             try:
                 self._execute_top_level(fc)
             except Exception as exc:
+                import traceback
+                traceback.print_exc()
                 print(f"[RUN-ERROR] {fc.name}: {exc}", flush=True)
                 continue
             print(f"[TRACE] leave {fc.name}", flush=True)
@@ -921,6 +930,81 @@ class TMIRunner:
             tok = cur.peek()
             w = tok[1]
 
+            if tok[0] == "word" and cur.peek(1)[1] == "." and cur.peek(2)[0] == "word" and cur.peek(3)[1] in ("+=", "-=", "*=", "/="):
+                obj_name = cur.eat()[1]
+                cur.eat(".")
+                attr = cur.eat()[1]
+                op = cur.eat()[1]
+                rhs_toks = cur.collect_until((";",))
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                obj = self._deref(self.globals.get(obj_name))
+                rhs = self._num(self._eval_expr(rhs_toks, self.globals))
+                leaf = obj.get(attr) if isinstance(obj, TInstance) else None
+                cur_v = self._num(leaf if leaf is not None else 0)
+                new_v = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}[op](cur_v, rhs)
+                if isinstance(leaf, TInstance) and "val" in leaf.fields:
+                    leaf.set("val", new_v)
+                    self._sync_to_memory(leaf)
+                elif isinstance(obj, TInstance):
+                    obj.set(attr, new_v)
+                continue
+
+            if w in ("int", "char", "float", "bool", "string", "void") and cur.peek(1)[1] == "(" and cur.peek(2)[1] == "*":
+                save_fp = cur.i
+                fp_toks = []
+                while not cur.at_end() and cur.peek()[1] != ";":
+                    fp_toks.append(cur.eat())
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                fp_text = " ".join(t[1] for t in fp_toks)
+                m_fp = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(.*\)(?:\s*=\s*&?\s*([A-Za-z_]\w*))?", fp_text)
+                if m_fp:
+                    self.globals[m_fp.group(1)] = TInstance(type_name="func_ptr", fields={"_name": m_fp.group(1), "val": m_fp.group(2) or ""})
+                    continue
+                cur.i = save_fp
+
+            if tok[0] == "word" and (w in self.cpp_classes or w in self.cpp_structs) and cur.peek(1)[0] == "word" and cur.peek(2)[1] == "=" and cur.peek(3)[1] == "{":
+                cname = cur.eat()[1]
+                vname = cur.eat()[1]
+                cur.eat("=")
+                init_toks = cur.collect_balanced("{", "}")
+                if cur.peek()[1] == ";":
+                    cur.eat(";")
+                if init_toks and init_toks[0][1] == "{":
+                    vals = self._eval_expr(init_toks, self.globals)
+                    if not isinstance(vals, list):
+                        vals = []
+                else:
+                    vals = [self._unwrap_scalar(self._eval_expr(g, self.globals)) for g in self._split_args(init_toks) if g]
+                fields = self.cpp_classes.get(cname, {}).get("fields") or self.cpp_structs.get(cname) or []
+                ifields = {"_name": vname, "addr": self.next_addr}
+                for idx, (ftype, fname) in enumerate(fields):
+                    ival = self._unwrap_scalar(vals[idx]) if idx < len(vals) else 0
+                    ifields[fname] = self._alloc_storage(ftype, f"{vname}.{fname}", ival)
+                self.globals[vname] = TInstance(type_name=cname, fields=ifields)
+                continue
+
+            if w not in ("#", "^") and self._exec_reader_statement(cur, self.globals, fc.scope):
+                continue
+
+            if w in ("class", "struct"):
+                save_i = cur.i
+                raw = self._collect_reader_statement_text(cur)
+                import re as _re
+                m = _re.match(r"^(class|struct)\s+([A-Za-z_]\w*)(?:\s*:\s*(?:public|private|protected)?\s*([A-Za-z_]\w*))?\s*\{(.*)\}\s*;?$", raw.strip(), _re.DOTALL)
+                if m:
+                    cname, base_name, body_txt = m.group(2), m.group(3), m.group(4)
+                    fields, methods, ctor, dtor = [], {}, None, None
+                    if base_name and base_name in self.cpp_classes:
+                        fields.extend(self.cpp_classes[base_name]["fields"])
+                        methods.update(self.cpp_classes[base_name]["methods"])
+                    bcur = TokenCursor(lex(body_txt))
+                    fields, methods, ctor, dtor = self._scan_cpp_class_members(cname, bcur, fields, methods, ctor, dtor)
+                    self.cpp_classes[cname] = {"fields": fields, "methods": methods, "ctor": ctor, "dtor": dtor}
+                    self.cpp_structs[cname] = fields
+                    continue
+                cur.i = save_i
             if self.reader == "Cpp_processor" and w in ("struct", "class") and self._try_dispatch_reader_lexer(cur, self.globals, fc.scope):
                 continue
 
@@ -968,9 +1052,53 @@ class TMIRunner:
                     self.writer = comm
                 self._op(f"set {role} := {comm}")
                 continue
-
-            if self.reader and w not in ("#", "^") and self._try_dispatch_reader_lexer(cur, self.globals, fc.scope):
+            _decl_head = w in ("int", "char", "float", "bool", "string", "void", "auto", "list", "dict")
+            if tok[0] == "word" and cur.peek(1)[1] == "." and cur.peek(2)[0] == "word" and cur.peek(3)[1] == "(":
+                obj_name = cur.eat()[1]
+                cur.eat(".")
+                method_name = cur.eat()[1]
+                arg_toks = cur.collect_balanced("(", ")")
+                if cur.peek()[1] == ";": cur.eat(";")
+                obj = self._deref(self.globals.get(obj_name))
+                if isinstance(obj, TInstance) and obj.type_name in self.cpp_classes:
+                    cinfo = self.cpp_classes[obj.type_name]
+                    if method_name in cinfo["methods"]:
+                        rtype, params, body = cinfo["methods"][method_name]
+                        arg_groups = self._split_args(arg_toks)
+                        self._invoke_cpp_callable(method_name, params, body, arg_groups, self.globals, this_inst=obj)
                 continue
+            if w in ("class", "struct"):
+                save_i = cur.i
+                raw = self._collect_reader_statement_text(cur)
+                import re as _re
+                m = _re.match(r"^(class|struct)\s+([A-Za-z_]\w*)(?:\s*:\s*(?:public|private|protected)?\s*([A-Za-z_]\w*))?\s*\{(.*)\}\s*;?$", raw.strip(), _re.DOTALL)
+                if m:
+                    cname, base_name, body_txt = m.group(2), m.group(3), m.group(4)
+                    fields, methods, ctor, dtor = [], {}, None, None
+                    if base_name and base_name in self.cpp_classes:
+                        fields.extend(self.cpp_classes[base_name]["fields"])
+                        methods.update(self.cpp_classes[base_name]["methods"])
+                        dtor = self.cpp_classes[base_name].get("dtor")
+                    bcur = TokenCursor(lex(body_txt))
+                    fields, methods, ctor, dtor = self._scan_cpp_class_members(cname, bcur, fields, methods, ctor, dtor)
+                    self.cpp_classes[cname] = {"fields": fields, "methods": methods, "ctor": ctor, "dtor": dtor}
+                    continue
+                cur.i = save_i
+            if w in ("int", "char", "float", "bool", "string", "void") and cur.peek(1)[0] == "word" and cur.peek(2)[1] == "(":
+                save_i = cur.i
+                raw = self._collect_reader_statement_text(cur)
+                import re as _re
+                m = _re.match(r"^(int|char|float|bool|string|void)\s*\*?\s*([A-Za-z_]\w*)\s*\((.*?)\)\s*(\{.*\})\s*;?$", raw.strip(), _re.DOTALL)
+                if m:
+                    ret_type, fname, params_str, body_str = m.group(1), m.group(2), m.group(3), m.group(4)
+                    self.cpp_funcs[fname] = (ret_type, self._parse_cpp_params(lex(params_str)), lex(body_str)[1:-1])
+                    continue
+                cur.i = save_i
+            if self.reader and w not in ("#", "^") and not _decl_head and self._try_dispatch_reader_lexer(cur, self.globals, fc.scope):
+                continue
+            if _decl_head and self.reader == "Cpp_processor":
+                if self._exec_cpp_innate_fallback(cur, self.globals, fc.scope):
+                    continue
 
             if tok[0] == "word" and w in self.classes and cur.peek(1)[0] == "word":
                 tname = cur.eat()[1]
@@ -1005,6 +1133,22 @@ class TMIRunner:
                     attr = cur.eat()[1]
                     if cur.peek()[1] == "." and cur.peek(1)[1] == "{":
                         target = self._deref(target.get(attr))
+                        break
+                    elif cur.peek()[1] in ("+=", "-=", "*=", "/="):
+                        op = cur.eat()[1]
+                        val_toks = cur.collect_until((";",))
+                        if cur.peek()[1] == ";":
+                            cur.eat(";")
+                        rhs = self._num(self._eval_expr(val_toks, self.globals))
+                        leaf = target.get(attr) if isinstance(target, TInstance) else None
+                        cur_v = self._num(leaf if leaf is not None else 0)
+                        new_v = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}[op](cur_v, rhs)
+                        if isinstance(leaf, TInstance) and "val" in leaf.fields:
+                            leaf.set("val", new_v)
+                            self._sync_to_memory(leaf)
+                        elif isinstance(target, TInstance):
+                            target.set(attr, new_v)
+                        target = None
                         break
                     elif cur.peek()[1] == "=":
                         val_toks = cur.collect_until((";",))
@@ -1056,6 +1200,13 @@ class TMIRunner:
 
             if tok[0] == "word" and (w in self.builtins or w in self.cpp_funcs) and cur.peek(1)[1] == "(":
                 self._op(f"builtin_call {w}")
+                self._exec_statement(cur, self.globals, fc.scope)
+                continue
+
+            if w == "for" and self.reader == "Cpp_processor":
+                self._exec_statement(cur, self.globals, fc.scope)
+                continue
+            if tok[0] == "word" and cur.peek(1)[1] == "[" and w in self.globals:
                 self._exec_statement(cur, self.globals, fc.scope)
                 continue
 
@@ -1410,8 +1561,8 @@ class TMIRunner:
                 rhs = stmt_toks[idx + 1:]
                 val = self._eval_expr(rhs, env)
                 if t[1] != "=":
-                    cur_v = self._unwrap_scalar(self._eval_expr(lhs, env)) or 0
-                    val = self._unwrap_scalar(val)
+                    cur_v = self._num(self._eval_expr(lhs, env))
+                    val = self._num(val)
                     op_map = {"+=": operator.add, "-=": operator.sub, "*=": operator.mul, "/=": operator.truediv}
                     val = op_map[t[1]](cur_v, val)
                 self._op(f"assign {' '.join(x[1] for x in lhs)} {t[1]} {val}")
@@ -1459,16 +1610,50 @@ class TMIRunner:
             return False
 
         self._op(f"reader[{self.reader}] stmt: {raw_stmt!r}")
+        if self.reader == "Cpp_processor":
+            m_star = re.match(r"^\*\s*([A-Za-z_]\w*)\s*=\s*(.+);?$", raw_stmt.strip())
+            if m_star:
+                pname, rhs_src = m_star.group(1), m_star.group(2).rstrip(";").strip()
+                rhs_val = self._unwrap_scalar(self._eval_expr(lex(rhs_src), env))
+                ptr_obj = env.get(pname)
+                addr = self._unwrap_scalar(ptr_obj) or 0
+                try:
+                    addr = int(addr)
+                except (TypeError, ValueError):
+                    addr = 0
+                if isinstance(rhs_val, (int, float)):
+                    rhs_val = int(rhs_val)
+                    if 0 <= addr + 4 <= len(self.memory):
+                        self.memory[addr:addr + 4] = rhs_val.to_bytes(4, "little", signed=True)
+                    for inst in list(env.values()):
+                        if isinstance(inst, TInstance) and inst.fields.get("addr") == addr:
+                            inst.set("val", rhs_val)
+                            self._sync_to_memory(inst)
+                self._op(f"  star_assign *{pname} = {rhs_val} @ {addr}")
+                return True
+
+        if self.reader == "Cpp_processor":
+            m_fptr_early = re.match(
+                r"^(int|char|float|bool|string|void)\s*\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\([^)]*\)(?:\s*=\s*&?\s*([A-Za-z_]\w*))?\s*;$",
+                raw_stmt.strip(),
+            )
+            if m_fptr_early:
+                pname, target_fn = m_fptr_early.group(2), m_fptr_early.group(3) or ""
+                env[pname] = TInstance(type_name="func_ptr", fields={"_name": pname, "val": target_fn})
+                self._op(f"  alloc_func_ptr {pname} -> {target_fn!r}")
+                return True
 
         # 1. Keyword-anchored lexer call (`while (...) { ... }`, `if (...) { ... }`, `_asm { ... }`)
-        first_word = raw_stmt.split()[0] if raw_stmt.split() else ""
-        _, lex_entry = comm_scope.resolve(first_word)
-        if lex_entry and lex_entry[0] == "lexical-rule" and lex_entry[1].kind == "lexer" and not lex_entry[1].implicit:
-            ok, parse_node = engine.parse_with_lexer(lex_entry[1], raw_stmt, require_full_match=True)
-            self._op(f"  explicit_lexer {first_word!r} -> ok={ok}")
-            if ok and parse_node:
-                self._execute_innate_node(first_word, parse_node, env, scope)
-                return True
+        # Cpp_processor is executed by the innate fallback below, not by the reader lexer.
+        if self.reader != "Cpp_processor":
+            first_word = raw_stmt.split()[0] if raw_stmt.split() else ""
+            _, lex_entry = comm_scope.resolve(first_word)
+            if lex_entry and lex_entry[0] == "lexical-rule" and lex_entry[1].kind == "lexer" and not lex_entry[1].implicit:
+                ok, parse_node = engine.parse_with_lexer(lex_entry[1], raw_stmt, require_full_match=True)
+                self._op(f"  explicit_lexer {first_word!r} -> ok={ok}")
+                if ok and parse_node:
+                    self._execute_innate_node(first_word, parse_node, env, scope)
+                    return True
 
         if self.reader == "Cpp_processor":
             clean_s = raw_stmt.strip()
@@ -1565,7 +1750,12 @@ class TMIRunner:
                 env[vname] = inst
                 if cinfo["ctor"]:
                     agrps = self._split_args(lex(arg_str)) if arg_str and arg_str.strip() else []
-                    self._invoke_cpp_callable(cname, cinfo["ctor"][0], cinfo["ctor"][1], agrps, env, this_inst=inst)
+                    try:
+                        self._invoke_cpp_callable(cname, cinfo["ctor"][0], cinfo["ctor"][1], agrps, env, this_inst=inst)
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        raise
                 return True
 
             m_struct = re.match(r"^struct\s+([A-Za-z_]\w*)\s*\{(.*)\}\s*;$", clean_s, re.DOTALL)
@@ -1601,12 +1791,34 @@ class TMIRunner:
                 self._op(f"  alloc_cpp_struct {sname} {vname} @ addr={base_addr}")
                 return True
 
+            m_copy = re.match(r"^([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*(.+);$", clean_s, re.DOTALL)
+            if m_copy and (m_copy.group(1) in self.cpp_classes or m_copy.group(1) in self.cpp_structs):
+                cname, vname, rhs = m_copy.group(1), m_copy.group(2), m_copy.group(3).strip()
+                fields = self.cpp_classes.get(cname, {}).get("fields") or self.cpp_structs.get(cname) or []
+                if rhs.startswith("{") and rhs.endswith("}"):
+                    init_vals = []
+                    for grp in self._split_args(lex(rhs[1:-1])):
+                        if grp:
+                            init_vals.append(self._unwrap_scalar(self._eval_expr(grp, env)))
+                    base_addr = self.next_addr
+                    ifields = {"_name": vname, "addr": base_addr}
+                    for idx, (ftype, fname) in enumerate(fields):
+                        ival = init_vals[idx] if idx < len(init_vals) else 0
+                        ifields[fname] = self._alloc_storage(ftype, f"{vname}.{fname}", ival)
+                    env[vname] = TInstance(type_name=cname, fields=ifields)
+                    return True
+                val = self._deref(self._eval_expr(lex(rhs), env))
+                if isinstance(val, TInstance) and val.type_name == cname:
+                    env[vname] = val
+                    return True
+
         # 2. Shape-based implicit lexer matching (`int x = 3;`, `sum = sum + x;`, `foo(a);`)
-        lexer_name, parse_node = engine.try_implicit_lexers(raw_stmt)
-        self._op(f"  implicit_lexer -> {lexer_name!r}")
-        if lexer_name and parse_node:
-            self._execute_innate_node(lexer_name, parse_node, env, scope)
-            return True
+        if self.reader != "Cpp_processor":
+            lexer_name, parse_node = engine.try_implicit_lexers(raw_stmt)
+            self._op(f"  implicit_lexer -> {lexer_name!r}")
+            if lexer_name and parse_node:
+                self._execute_innate_node(lexer_name, parse_node, env, scope)
+                return True
 
         # 3. Direct C++ innate fallback when `Cpp_processor` is active
         if self.reader == "Cpp_processor":
@@ -1631,6 +1843,19 @@ class TMIRunner:
     def _exec_cpp_innate_fallback(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
         tok = cur.peek()
         w = tok[1]
+        if w in ("int", "char", "float", "bool", "string", "void") and cur.peek(1)[1] == "(" and cur.peek(2)[1] == "*":
+            save = cur.i
+            stmt = []
+            while not cur.at_end() and cur.peek()[1] != ";":
+                stmt.append(cur.eat())
+            if cur.peek()[1] == ";":
+                cur.eat(";")
+            text = " ".join(t[1] for t in stmt)
+            m_fp = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(.*\)(?:\s*=\s*&?\s*([A-Za-z_]\w*))?", text)
+            if m_fp:
+                env[m_fp.group(1)] = TInstance(type_name="func_ptr", fields={"_name": m_fp.group(1), "val": m_fp.group(2) or ""})
+                return True
+            cur.i = save
         if (w in ("int", "char", "float", "bool", "string", "list", "dict") or w in self.cpp_classes) and (
             cur.peek(1)[0] == "word" or (cur.peek(1)[1] == "*" and cur.peek(2)[0] == "word")
         ):
@@ -1651,7 +1876,24 @@ class TMIRunner:
             if cur.peek()[1] == "=":
                 cur.eat("=")
                 expr_toks = cur.collect_until((";",))
-                init_val = self._unwrap_scalar(self._eval_expr(expr_toks, env))
+                init_raw = self._deref(self._eval_expr(expr_toks, env))
+                if isinstance(init_raw, TInstance) and init_raw.type_name in self.cpp_classes:
+                    if cur.peek()[1] == ";":
+                        cur.eat(";")
+                    env[vname] = init_raw
+                    return True
+                if expr_toks and expr_toks[0][1] == "{" and expr_toks[-1][1] == "}" and vtype in self.cpp_classes:
+                    init_vals = [self._unwrap_scalar(self._eval_expr(g, env)) for g in self._split_args(expr_toks[1:-1]) if g]
+                    cinfo = self.cpp_classes[vtype]
+                    ifields = {"_name": vname, "addr": self.next_addr}
+                    for idx, (ftype, fname) in enumerate(cinfo["fields"]):
+                        ival = init_vals[idx] if idx < len(init_vals) else 0
+                        ifields[fname] = self._alloc_storage(ftype, f"{vname}.{fname}", ival)
+                    if cur.peek()[1] == ";":
+                        cur.eat(";")
+                    env[vname] = TInstance(type_name=vtype, fields=ifields)
+                    return True
+                init_val = self._unwrap_scalar(init_raw)
             if cur.peek()[1] == ";":
                 cur.eat(";")
             if vtype == "list":
@@ -1717,7 +1959,11 @@ class TMIRunner:
             for idx, t in enumerate(stmt_toks):
                 if t[1] in comp_map:
                     lhs_toks = stmt_toks[:idx]
-                    rhs_v = self._unwrap_scalar(self._eval_expr(stmt_toks[idx + 1:], env)) or 0
+                    rhs_v = self._num(self._eval_expr(stmt_toks[idx + 1:], env))
+                    cur_v = self._num(self._eval_expr(lhs_toks, env))
+                    new_v = comp_map[t[1]](cur_v, rhs_v)
+                    self._assign_lhs(lhs_toks, new_v, env)
+                    return True
                     cur_v = self._unwrap_scalar(self._eval_expr(lhs_toks, env)) or 0
                     res_v = comp_map[t[1]](cur_v, rhs_v)
                     if t[1] == "/=" and isinstance(cur_v, int) and isinstance(rhs_v, int):
@@ -1811,7 +2057,105 @@ class TMIRunner:
             parts.append(w)
         return "".join(parts)
 
+    def _num(self, val: Any) -> Any:
+        val = self._unwrap_scalar(val)
+        if isinstance(val, bool):
+            return int(val)
+        if isinstance(val, (int, float)):
+            return val
+        if isinstance(val, TInstance):
+            inner = val.fields.get("val", 0)
+            if isinstance(inner, (int, float)) and not isinstance(inner, bool):
+                return inner
+        return 0
+
+    def _exec_reader_statement(self, cur: TokenCursor, env: Dict[str, Any], scope: Scope) -> bool:
+        """Run one statement when a reader lexer matches it. No other grammar."""
+        if not self.reader or self.reader == "Cpp_processor":
+            return False
+        comm = self._resolve_communicator_scope(self.reader, scope)
+        if comm is None:
+            return False
+        from grammar import GrammarEngine, collect_statement
+        toks, end = collect_statement(cur.t, cur.i)
+        if not toks:
+            return False
+        text = " ".join(t[1] for t in toks if t[1]).strip()
+        name, node = GrammarEngine(comm).match_reader_statement(text)
+        if not name or name == "call" or node is None:
+            return False
+        self._execute_innate_node(name, node, env, scope)
+        cur.i = end
+        return True
+
+    def _register_cpp_class(self, node: ParseNode):
+        cname = node.fields["cname"].text.strip()
+        base = None
+        for child in node.children:
+            raw = getattr(child, "text", "") or ""
+            if raw.strip().startswith(":"):
+                words = [t[1] for t in lex(raw) if t[0] == "word"]
+                if words:
+                    base = words[-1]
+        fields, methods, ctor, dtor = [], {}, None, None
+        if base and base in self.cpp_classes:
+            fields.extend(self.cpp_classes[base]["fields"])
+            methods.update(self.cpp_classes[base]["methods"])
+            dtor = self.cpp_classes[base].get("dtor")
+        comm = self.project.communicators.get("Cpp_processor")
+        eng = GrammarEngine(comm) if comm is not None else None
+        for member in node.fields.get("members") or []:
+            txt = getattr(member, "text", "")
+            if not txt or eng is None:
+                continue
+            txt = txt.strip()
+            ok, pos, sub = eng._match_ref("class_field", txt, 0)
+            if ok and eng._skip_ws(txt, pos) >= len(txt):
+                fields.append((sub.fields["ftype"].text.strip(), sub.fields["fname"].text.strip()))
+                continue
+            ok, pos, sub = eng._match_ref("class_method", txt, 0)
+            if ok and eng._skip_ws(txt, pos) >= len(txt):
+                mname = sub.fields["mname"].text.strip()
+                params = self._parse_cpp_params(lex(sub.fields["params"].text)[1:-1])
+                body = sub.fields["body"]
+                if mname == cname or mname == f"~{cname}":
+                    if mname.startswith("~"):
+                        dtor = body
+                    else:
+                        ctor = (params, body)
+                else:
+                    rtype = sub.fields["rtype"].text.strip() or "void"
+                    methods[mname] = (rtype, params, body)
+        self.cpp_classes[cname] = {"fields": fields, "methods": methods, "ctor": ctor, "dtor": dtor}
+        self.cpp_structs[cname] = fields
+
+    def _cpp_construct(self, node: ParseNode, env: Dict[str, Any]):
+        cname = node.fields["ctype"].text.strip()
+        vname = node.fields["vname"].text.strip()
+        if cname not in self.cpp_classes:
+            return
+        cinfo = self.cpp_classes[cname]
+        ifields = {"_name": vname, "addr": self.next_addr}
+        for ftype, fname in cinfo["fields"]:
+            ifields[fname] = self._alloc_storage(ftype, f"{vname}.{fname}", 0)
+        inst = TInstance(type_name=cname, fields=ifields)
+        env[vname] = inst
+        args = node.fields.get("args")
+        arg_text = args.text.strip() if args is not None and hasattr(args, "text") else ""
+        if cinfo.get("ctor") and arg_text.startswith("("):
+            groups = self._split_args(lex(arg_text)[1:-1])
+            self._invoke_cpp_callable(cname, cinfo["ctor"][0], cinfo["ctor"][1], groups, env, this_inst=inst)
+
     def _execute_innate_node(self, lexer_name: str, node: ParseNode, env: Dict[str, Any], scope: Scope):
+        raw_txt = (getattr(node, "text", None) or "").strip()
+        if "(*" in raw_txt and "{" not in raw_txt:
+            m_fp = re.search(
+                r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\([^)]*\)(?:\s*=\s*&?\s*([A-Za-z_]\w*))?",
+                raw_txt,
+            )
+            if m_fp:
+                env[m_fp.group(1)] = TInstance(type_name="func_ptr", fields={"_name": m_fp.group(1), "val": m_fp.group(2) or ""})
+                return
         if self.reader and self.reader != "Cpp_processor":
             cdef = self.lexer_bodies.get(f"{self.reader}::{lexer_name}") or self.lexer_bodies.get(lexer_name)
             if cdef and cdef.body_tokens:
@@ -1840,13 +2184,31 @@ class TMIRunner:
             "cfunction_definition": "func_def",
         }
         lexer_name = sentence_to_lexer.get(lexer_name, lexer_name)
+        if lexer_name == "class":
+            self._register_cpp_class(node)
+            return
+        if lexer_name == "ctor":
+            self._cpp_construct(node, env)
+            return
+        if lexer_name == "method":
+            recv = node.fields["recv"].text.strip()
+            mname = node.fields["method"].text.strip()
+            arg_toks = lex(node.fields["args"].text)[1:-1]
+            obj = self._deref(env.get(recv))
+            if isinstance(obj, TInstance) and obj.type_name in self.cpp_classes:
+                mdef = self.cpp_classes[obj.type_name]["methods"].get(mname)
+                if mdef:
+                    self._invoke_cpp_callable(mname, mdef[1], mdef[2], self._split_args(arg_toks), env, this_inst=obj)
+            return
         self._op(f"  innate_node({lexer_name}) text={node.text!r}")
         if lexer_name == "decl":
             vtype = node.fields["var_type"].text
             vname = node.fields["var_name"].text
             init_val = 0
-            if "init" in node.fields:
-                init_val = self._eval_innate_expr(node.fields["init"], env)
+            init_node = node.fields.get("init")
+            if init_node is not None:
+                inner = init_node.fields.get("init", init_node) if hasattr(init_node, "fields") else init_node
+                init_val = self._num(self._eval_innate_expr(inner, env))
             env[vname] = self._alloc_storage(vtype, vname, init_val)
             return
 
@@ -1888,7 +2250,7 @@ class TMIRunner:
             return
 
         if lexer_name == "if":
-            cond_val = self._eval_innate_expr(node.fields["cond"], env)
+            cond_val = self._num(self._eval_innate_expr(node.fields["cond"], env))
             if cond_val:
                 self._execute_innate_node("block", node.fields["then_branch"], env, scope)
             elif "else_branch" in node.fields:
@@ -1994,8 +2356,8 @@ class TMIRunner:
         for idx, t in enumerate(raw_tokens):
             if t[1] in compound_ops and idx > 0:
                 lhs_toks = raw_tokens[:idx]
-                rhs_val = self._unwrap_scalar(self._eval_expr(raw_tokens[idx + 1:], env)) or 0
-                cur_v = self._unwrap_scalar(self._eval_expr(lhs_toks, env)) or 0
+                rhs_val = self._num(self._eval_expr(raw_tokens[idx + 1:], env))
+                cur_v = self._num(self._eval_expr(lhs_toks, env))
                 new_v = compound_ops[t[1]](cur_v, rhs_val)
                 if t[1] == "/=" and isinstance(cur_v, int) and isinstance(rhs_val, int):
                     new_v = int(new_v)
@@ -2006,7 +2368,16 @@ class TMIRunner:
         for idx, t in enumerate(raw_tokens):
             if t[1] == "=" and idx > 0:
                 lhs_toks = raw_tokens[:idx]
-                rhs_val = self._unwrap_scalar(self._eval_expr(raw_tokens[idx + 1:], env))
+                rhs_raw = self._deref(self._eval_expr(raw_tokens[idx + 1:], env))
+                if (
+                    isinstance(rhs_raw, TInstance)
+                    and rhs_raw.type_name in self.cpp_classes
+                    and lhs_toks
+                    and not any(tok[1] in (".", "[", "*") for tok in lhs_toks)
+                ):
+                    env[lhs_toks[-1][1]] = rhs_raw
+                    return rhs_raw
+                rhs_val = self._unwrap_scalar(rhs_raw)
                 if lhs_toks[0][1] == "*" and len(lhs_toks) >= 2:
                     addr = self._unwrap_scalar(env.get(lhs_toks[1][1])) or 0
                     self.memory[addr:addr + 4] = int(rhs_val).to_bytes(4, "little", signed=True)
@@ -2272,9 +2643,13 @@ class TMIRunner:
             if r_ent and not r_ent[0].implicit and fname not in env and fname not in self.builtins:
                 return self._invoke_lexer(fname, arg_groups, env)
             if fname in env:
-                ptr_val = self._unwrap_scalar(env.get(fname))
-                if isinstance(ptr_val, str) and ptr_val:
-                    fname = ptr_val
+                ptr_obj = self._deref(env.get(fname))
+                if isinstance(ptr_obj, TInstance) and ptr_obj.type_name == "func_ptr":
+                    fname = ptr_obj.fields.get("val") or fname
+                else:
+                    ptr_val = self._unwrap_scalar(ptr_obj)
+                    if isinstance(ptr_val, str) and ptr_val:
+                        fname = ptr_val
             return self._invoke_callable(fname, arg_groups, env)
 
         if tokens[0][1] == "new" and len(tokens) >= 2 and tokens[1][0] == "word":
@@ -2449,6 +2824,62 @@ class TMIRunner:
 
         return None
 
+
+    def _scan_cpp_class_members(self, cname, bcur, fields, methods, ctor, dtor):
+        while not bcur.at_end():
+            if bcur.peek()[1] in ("public", "private", "protected") and bcur.peek(1)[1] == ":":
+                bcur.eat(); bcur.eat(":"); continue
+            if bcur.peek()[1] == "~":
+                bcur.eat("~")
+                if bcur.peek()[1] == cname:
+                    bcur.eat()
+                if bcur.peek()[1] == "(":
+                    bcur.collect_balanced("(", ")")
+                if bcur.peek()[1] == "{":
+                    dtor = bcur.collect_balanced("{", "}")
+                if bcur.peek()[1] == ";":
+                    bcur.eat(";")
+                continue
+            if bcur.peek()[1] == cname and bcur.peek(1)[1] == "(":
+                bcur.eat()
+                ptoks = bcur.collect_balanced("(", ")")
+                btoks = bcur.collect_balanced("{", "}") if bcur.peek()[1] == "{" else []
+                if bcur.peek()[1] == ";":
+                    bcur.eat(";")
+                ctor = (self._parse_cpp_params(ptoks), btoks)
+                continue
+            if bcur.peek()[0] == "word" and bcur.peek(1)[1] == "operator":
+                rtype = bcur.eat()[1]
+                bcur.eat("operator")
+                op_sym = bcur.eat()[1]
+                ptoks = bcur.collect_balanced("(", ")") if bcur.peek()[1] == "(" else []
+                btoks = bcur.collect_balanced("{", "}") if bcur.peek()[1] == "{" else []
+                if bcur.peek()[1] == ";":
+                    bcur.eat(";")
+                methods[f"operator{op_sym}"] = (rtype, self._parse_cpp_params(ptoks), btoks)
+                continue
+            if bcur.peek()[0] == "word" and bcur.peek(1)[0] == "word" and bcur.peek(2)[1] == "(":
+                rtype, mname = bcur.eat()[1], bcur.eat()[1]
+                ptoks = bcur.collect_balanced("(", ")")
+                if bcur.peek()[1] == "{":
+                    btoks = bcur.collect_balanced("{", "}")
+                    methods[mname] = (rtype, self._parse_cpp_params(ptoks), btoks)
+                else:
+                    bcur.collect_until((";",))
+                if bcur.peek()[1] == ";":
+                    bcur.eat(";")
+                continue
+            if bcur.peek()[0] == "word" and bcur.peek(1)[0] == "word":
+                ftype, fname = bcur.eat()[1], bcur.eat()[1]
+                fields.append((ftype, fname))
+                while bcur.peek()[1] == ",":
+                    bcur.eat(","); fields.append((ftype, bcur.eat()[1]))
+                if bcur.peek()[1] == ";":
+                    bcur.eat(";")
+                continue
+            bcur.eat()
+        return fields, methods, ctor, dtor
+
     def _parse_cpp_params(self, ptoks):
         out = []
         raw_p = " ".join(t[1] for t in ptoks)
@@ -2517,9 +2948,18 @@ class TMIRunner:
                 local_env[pname] = self._alloc_storage(ptype, pname, val)
         try:
             if isinstance(body_obj, ParseNode):
-                self._execute_innate_node("block", body_obj, local_env, self.project.scope)
+                raw_body = (body_obj.text or "").strip()
+                if raw_body.startswith("{") and raw_body.endswith("}"):
+                    raw_body = raw_body[1:-1].strip()
+                if raw_body:
+                    self._exec_block(lex(raw_body), local_env, self.project.scope)
+                else:
+                    self._execute_innate_node("block", body_obj, local_env, self.project.scope)
             else:
-                self._exec_block(body_obj, local_env, self.project.scope)
+                body = body_obj
+                if body and body[0][1] == "{" and body[-1][1] == "}":
+                    body = body[1:-1]
+                self._exec_block(body, local_env, self.project.scope)
         except ReturnSignal as ret:
             rval = self._deref(ret.value)
             if isinstance(rval, TInstance) and rval.type_name in self.cpp_classes:

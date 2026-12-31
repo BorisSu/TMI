@@ -2,13 +2,14 @@ import re
 
 BLOCK_COMMENT = r'/\*[\s\S]*?\*/'
 LINE_COMMENT  = r'//[^\n]*'
-CONVENTIONAL  = r'[A-Za-z_][A-Za-z0-9_]*'
+CONVENTIONAL  = r"[A-Za-z_](?:[A-Za-z0-9_]|['’](?=[A-Za-z]))*"
 SPECIAL_MULTI = r'(?::=|::|=:|=>|->|\.\.\.|\.\.|@@|<<|>>|==|!=|<=|>=|\+\+|--|&&|\|\|)'
 OP_WORD       = r'[+\-*/=<>!&|~]+'
-PUNCT         = r'[@:;,(){}\[\].#^$%?\\]'
+PUNCT         = r'[@:;,(){}\[\].#^$%?\\~•·…—–−‐‑]'
 NUMBER        = r'\d+(?:\.\d+)?'
 STRING        = r'(?:"(?:\\.|[^"\\\n])*"|[“”](?:\\.|[^“”\\\n])*[“”])'
 CHAR          = r"(?:'(?:\\.|[^'\\\n])*'|[‘’](?:\\.|[^‘’\\\n])*[‘’])"
+APOS          = r"['’]"
 DELIM         = r'[\s`]+'
 
 TOKEN_RE = re.compile(

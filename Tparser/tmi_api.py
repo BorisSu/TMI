@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tmi_api.py - in-process Language T session."""
 import os
+from pathlib import Path
 import sys
 import re
 from dataclasses import dataclass
@@ -127,6 +128,31 @@ class TSession:
         if isinstance(fields, dict) and "val" in fields:
             return self.to_py(fields["val"])
         return v
+
+    def load_file(self, path: str, strict: bool = False) -> "TSession":
+        with open(path, encoding="utf-8") as f:
+            return self.load_code(f.read(), name=Path(path).stem, filepath=path, strict=strict)
+
+    def verify(self, code: str):
+        """Parse and verify a snippet. Returns an object with .errors, .warnings, .ast."""
+        from module import ModuleParser
+        from project import FileContainer
+        fc = FileContainer("_verify", "_verify.t", self.proj, self.proj.scope)
+        fc.source = code
+        for prev in self.file_containers:
+            if prev.scope not in fc.scope.visible_scopes:
+                fc.scope.visible_scopes.append(prev.scope)
+        tokens = lex(fc.source)
+        parser = ModuleParser(tokens, fc)
+        parser.parse_decls(fc.scope)
+        parser.verify()
+        class _R:
+            pass
+        r = _R()
+        r.errors = [f"({l},{c}): {m}" for l, c, m in parser.errors]
+        r.warnings = [f"({l},{c}): {m}" for l, c, m in parser.warnings]
+        r.ast = parser.ast
+        return r
 
     def call(self, func_name: str, *args: Any) -> Any:
         arg_groups = []
